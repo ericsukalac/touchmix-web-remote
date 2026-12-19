@@ -17,6 +17,8 @@ def build(target):
     target.parent.mkdir(parents=True, exist_ok=True)
 
     def wanted(path):                       # path is relative to the project folder
+        if path.parts == ('LICENSE',):      # the license travels with the file
+            return True
         return path.parts[0] == 'tmremote' and '__pycache__' not in path.parts and path.suffix != '.pyc'
 
     zipapp.create_archive(ROOT, target, main='tmremote.__main__:main', filter=wanted, compressed=True)

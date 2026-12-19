@@ -292,3 +292,8 @@ project's code is included.
 
 TouchMix and QSC are trademarks of QSC, LLC. This project has no connection
 with QSC, and QSC does not support it.
+
+## License
+
+[MIT](LICENSE). It covers the code in this repository only, not the
+Touchmix-Revive project or its notes.
