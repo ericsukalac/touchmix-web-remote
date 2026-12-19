@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mixer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Mixer">
+<meta name="theme-color" content="#101316">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<link rel="manifest" href="manifest.json">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="locked mix-main">
+
+<div id="app">
+  <header id="top">
+    <button id="status" type="button" aria-label="Connection details">
+      <span class="dot"></span><span id="mixerName">Mixer</span>
+    </button>
+    <nav id="mixes" aria-label="Mix"></nav>
+  </header>
+
+  <div id="banner" hidden>
+    <span id="bannerText"></span>
+    <button id="bannerBtn" type="button" hidden>Check again</button>
+  </div>
+
+  <main id="console">
+    <div id="strips"></div>
+    <div id="master"></div>
+  </main>
+
+  <footer id="banks"></footer>
+</div>
+
+<section id="detail" hidden aria-label="Channel settings">
+  <header>
+    <button id="detailClose" type="button">&#8249; Mixer</button>
+    <h2 id="detailTitle"></h2>
+    <nav id="detailTabs"></nav>
+  </header>
+  <div id="detailBody">
+    <div id="detailStrip"></div>
+    <div id="detailPane"></div>
+  </div>
+</section>
+
+<div id="info" hidden>
+  <div class="sheet" role="dialog" aria-label="Connection">
+    <h2>Connection</h2>
+    <dl id="infoList"></dl>
+    <h3>Details for troubleshooting</h3>
+    <pre id="infoDetails"></pre>
+    <div class="sheetButtons">
+      <button id="infoReload" type="button">Reload from mixer</button>
+      <button id="infoClose" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

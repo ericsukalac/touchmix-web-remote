@@ -1,0 +1,294 @@
+# TouchMix web remote
+
+An unofficial remote control for the QSC TouchMix-8 and TouchMix-16 that runs
+in a web browser, for when the official iPad app no longer runs on your iPad.
+
+![The main mix on an iPad-sized screen](docs/screenshots/main-mix.png)
+
+> **Status: not yet run against a real mixer, nor on a real iPad.** Everything
+> here works against the built-in simulator on a desktop, and the simulator
+> was written from the same notes as the rest, so that proves little about the
+> real thing. Treat the first run as a test: amplifiers off, and compare with
+> the mixer's own screen. Reports of what happens are very welcome.
+
+**Credit where it is due:** the mixer's control protocol was reverse-engineered
+by the [Touchmix-Revive](https://github.com/PupaboiFuccmin/Touchmix-Revive)
+project, from captures of the official Android app. Everything this project
+knows about talking to the mixer comes from its notes. See [Credit](#credit).
+
+This project is not made, endorsed or supported by QSC.
+
+## How it runs
+
+A small program (the **bridge**) talks to the mixer the way the official app
+does, and serves a touch UI as a web page. No Apple developer account and no
+App Store are involved. The bridge can run in two places:
+
+```
+on the iPad itself:    [ a-Shell app:  page  <-->  bridge ]  <-- Wi-Fi, TCP -->  TouchMix
+on another computer:   iPad (Safari)  <-- Wi-Fi -->  bridge  <-- Wi-Fi, TCP -->  TouchMix
+```
+
+The bridge is needed because the mixer does not speak HTTP. Its control
+protocol is a binary one over a plain TCP socket, and a web page cannot open
+one: Safari has no API for it. So the bridge cannot live in the page itself,
+but it can live on the iPad, in an app that runs Python.
+
+## Quick start
+
+### On an iPad, nothing else needed
+
+Install the free [a-Shell](https://apps.apple.com/us/app/a-shell/id1473805438)
+app, open it, and paste these two lines:
+
+```sh
+curl -LO https://github.com/ericsukalac/touchmix-web-remote/releases/latest/download/tmremote.pyz
+python3 tmremote.pyz --demo --ipad
+```
+
+That opens the remote with a pretend mixer, to see that it works on your
+iPad. For the real mixer, join the mixer's Wi-Fi and run
+`python3 tmremote.pyz --ipad`. **[The iPad guide](docs/ipad.md)** has every
+step, what to expect, and what to do when it does not work.
+
+### On a computer
+
+Needs Python 3.8 or newer and nothing else.
+
+```sh
+git clone https://github.com/ericsukalac/touchmix-web-remote
+cd touchmix-web-remote
+python3 -m tmremote --demo
+```
+
+Open the address it prints, on that computer or on any phone or tablet on the
+same Wi-Fi. `--demo` is a simulated TouchMix-16; nothing reaches a real mixer.
+Without a clone, download `tmremote.pyz` from the
+[latest release](https://github.com/ericsukalac/touchmix-web-remote/releases/latest)
+and run `python3 tmremote.pyz --demo`.
+
+## Screenshots
+
+All taken with the simulator.
+
+| | |
+|---|---|
+| ![Sends on faders](docs/screenshots/aux-mix.png) **Sends on faders.** Pick an aux or FX mix at the top and the faders become the sends to it. | ![Channel EQ](docs/screenshots/channel-eq.png) **Channel settings.** Tap a channel name for EQ, gate, compressor, de-esser, sends and groups. |
+| ![Graphic EQ](docs/screenshots/graphic-eq.png) **Graphic EQ** on the main and aux outputs. | ![All sends of one channel](docs/screenshots/channel-sends.png) **Every send of one channel** on one page. |
+| ![View only](docs/screenshots/view-only.png) **View only** until the mixer allows the new controller, with where to do that. | ![Connection details](docs/screenshots/connection.png) **Connection details,** tap the mixer name. Useful when asking for help. |
+
+It also fits a phone held sideways:
+
+![On a phone](docs/screenshots/phone.png)
+
+## What it does
+
+* **Main mix:** fader, mute, cue and pan for inputs 1–16, the stereo inputs,
+  2-track playback, the FX returns, the aux masters and the DCAs, plus the
+  mute groups. Main fader and mute stay on the right.
+* **Aux and FX mixes (sends on faders):** pick Aux 1–6, 7/8, 9/10 or FX 1–4 at
+  the top and the faders become the sends to that mix, in blue, with the send
+  mutes. The master on the right is that aux.
+* **Channel settings:** tap a channel name for digital trim, polarity, delay,
+  low/high cut, the EQ, gate, compressor, de-esser, every send, and DCA and
+  mute-group assignment. Outputs have output gain, EQ, limiter and the graphic
+  EQ.
+* **Stays in step with the mixer:** changes made on the mixer's own screen or
+  by another device show up within a moment. Several browsers can be open at
+  once.
+* **Reconnects on its own** when the Wi-Fi drops or the mixer restarts, and
+  reloads everything from the mixer when it does.
+
+Not there yet: meters, scene recall, the FX engines' own settings (reverb
+time and so on), recording transport, phantom power, renaming channels. See
+[What is not known yet](#what-is-not-known-yet).
+
+## First run with the real mixer
+
+Do this with the amplifiers off or the outputs unplugged the first time. A
+wrong assumption about the mixer could set a level you did not intend.
+
+1. **Put the device that runs the bridge and the mixer on the same network.**
+   Either join the mixer's own Wi-Fi (the mixer is then 192.168.1.1), or set
+   the mixer to join your Wi-Fi in its network settings.
+2. **Look for it:** `python3 -m tmremote --discover` should list the mixer. If
+   it finds nothing but you know the mixer's address, add it:
+   `python3 -m tmremote --discover --host 192.168.1.1`. Nothing is changed on
+   the mixer by this.
+3. **Start the bridge:** `python3 -m tmremote` (add the same `--host` if you
+   needed it), then open the printed address on the iPad. On the iPad itself
+   it is `python3 tmremote.pyz --ipad`.
+4. **Allow the controller on the mixer.** The mixer gives a device it has not
+   seen before no rights: the page shows the mixer's settings but says "View
+   only". On the mixer, press Menu, then Remote Control, then Devices; select
+   the name the bridge printed (`WebRemote…`) and switch on its access. Then
+   tap **Check again** on the page. (The menu names are from QSC's support
+   pages and may differ a little between firmware versions.)
+5. **Check a few things against the mixer's own screen** before trusting it:
+   move a fader here and watch it there, and the other way round; a mute; an
+   aux send; an EQ band.
+
+If something is off, tap the mixer name at the top left and take a screenshot
+of the Connection panel. For a closer look, start the bridge with
+`--dump-config mixer.xml`: that file shows exactly what the mixer calls each
+control, which is what the bridge goes by. The passwords and serial number in
+it are blanked out, but look it over before you post it anywhere.
+
+## On the iPad itself
+
+[a-Shell](https://apps.apple.com/us/app/a-shell/id1473805438) is a free
+terminal app for iPad that includes Python. The bridge runs inside it and
+shows the page in a-Shell's own built-in browser, so the iPad and the mixer
+are all that is needed. Step by step: **[docs/ipad.md](docs/ipad.md)**.
+
+What to expect:
+
+* **a-Shell has to stay on screen.** iOS freezes an app that is in the
+  background or behind the lock screen, and the mixer connection goes with
+  it. Coming back, the bridge reconnects and reloads everything from the
+  mixer by itself. Set Auto-Lock to Never while mixing (Settings → Display &
+  Brightness).
+* **Finding the mixer takes a moment longer.** An iPad app is not allowed to
+  ask the network where the mixer's control port is, so the bridge tries the
+  ports the mixer is known to use and, failing that, knocks on the range it
+  picks them from (a few seconds).
+* This depends on a-Shell staying in the App Store. If it ever goes away,
+  the same file runs unchanged on a Raspberry Pi or a laptop.
+
+## On another computer
+
+Any computer on the mixer's network can run the bridge instead, and then any
+number of iPads and phones just open the page in Safari. Share → **Add to Home
+Screen** makes it open full screen like an app. Nothing is installed on the
+iPad, and it keeps working while the iPad does other things.
+
+A Raspberry Pi in the mixer case is the obvious always-on choice. Copy this
+folder to it and add a service:
+
+```ini
+# /etc/systemd/system/tmremote.service
+[Unit]
+Description=TouchMix web remote
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/touchmix-web-remote
+ExecStart=/usr/bin/python3 -m tmremote --name WebRemotePi
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo systemctl enable --now tmremote
+```
+
+The iPad then opens `http://<name of the Pi>.local:8080/`.
+
+Keep `--name` the same from then on: the mixer stores the access you granted
+under that name. Use letters and digits only; QSC warns that punctuation in a
+device name causes errors on the mixer.
+
+## Options
+
+```
+python3 -m tmremote [--host IP[:PORT]] [--http-port N] [--bind ADDR] [--name NAME]
+                    [--ipad] [--demo] [--discover] [--dump-config FILE] [-v]
+```
+
+`python3 tmremote.pyz` takes the same options. Build that file yourself with
+`python3 tools/build_pyz.py`.
+
+| Option | What it does |
+|--------|--------------|
+| `--host IP[:PORT]` | The mixer's address, when it is not found by itself |
+| `--ipad` | For running inside a-Shell on the iPad: serve only the iPad itself, look for the mixer at 192.168.1.1 unless `--host` says otherwise, open the page in a-Shell's browser |
+| `--demo` | A simulated TouchMix-16 instead of a real one |
+| `--discover` | Look for mixers, print what was found, and stop |
+| `--name NAME` | The name this controller has on the mixer (default `WebRemote` plus the computer's name) |
+| `--http-port N`, `--bind ADDR` | Where the web page is served (default port 8080, all interfaces) |
+| `--dump-config FILE` | Save the mixer's settings file, passwords blanked, for troubleshooting |
+| `-v` | More logging |
+
+`http://<bridge>:8080/api/debug` shows the link's counters and the last raw
+poll reply from the mixer, which is where meters will come from. The same
+text is in the page's Connection panel.
+
+## Things to know
+
+* **Everyone who can open the page can move the faders.** The mixer sees the
+  bridge as one device, so its per-device access settings apply to the bridge
+  as a whole, not to each iPad. Keep the Wi-Fi password private. To give a
+  musician their own monitor mix only, run a second bridge with a different
+  `--name` and `--http-port`, and allow that name only its aux on the mixer.
+  With `--ipad` the page is served to the iPad itself and nobody else.
+* **The mixer sends its Wi-Fi and security passwords to every app that
+  connects**, in its settings file. The bridge reads that file and never
+  passes those fields on to the page or writes them to disk.
+* **Changes are sent in small pieces.** One oversized message has been seen
+  to reboot a real mixer, so the bridge never sends more than 16 values at
+  once, and merges rapid moves of the same fader.
+* **Only controls with a known scale can be changed.** The mixer's wire
+  values run from 0 to 1; what 0.5 means differs per control and had to be
+  measured. Anything unmeasured (phantom power, compressor mode, EQ band
+  type, the FX engines) is left alone.
+
+## What is not known yet
+
+QSC publishes nothing about the protocol. Open points, roughly in order of
+how much they matter:
+
+| Question | How to settle it |
+|----------|------------------|
+| Does any of this work on the real mixer, on its current firmware? | The first run above |
+| Does it work inside a-Shell on the iPad: the built-in browser, touch, coming back from the background? | The demo step of the [iPad guide](docs/ipad.md) |
+| Does the mixer's control port move around? It has been seen on 42217 and 54596 | Note the port in the Connection panel over a few power cycles |
+| Which of "Filter in" and "Band on" is the low-cut button on the mixer's screen? | Toggle each and watch the mixer |
+| Does the mixer echo a change back to the device that sent it, and pass it on to other devices unchanged? | Watch the Connection panel while moving things |
+| Meters: the mixer answers a poll about 10 times a second with a list of numbers, probably levels | Play audio into one channel and read `/api/debug` |
+| Scene recall, FX settings, transport | A capture of the official app doing each, or trying the parameters in `Global > FileMan` |
+| TouchMix-8 | Should work as is (the layout comes from the mixer), untested |
+
+## How it works
+
+[docs/protocol.md](docs/protocol.md) describes the mixer's protocol as this
+project understands it.
+
+* `tmremote/protocol.py`: the wire format (message framing, hello, parameter
+  changes, file transfer, poll).
+* `tmremote/discover.py`: finds the mixer by mDNS (`_ds2inet._tcp`), or,
+  where that is not allowed, by connecting and waiting for its greeting. Its
+  port is not fixed.
+* `tmremote/link.py`: the session with the mixer and the state shared with
+  the browsers.
+* `tmremote/model.py`: reads the mixer's config file, which lists every
+  parameter with its name, wire ID and value, and builds the UI layout from
+  it. No IDs are hard-coded.
+* `tmremote/curves.py`: the scale of each control (fader law, EQ ranges, …).
+* `tmremote/server.py`: the web server. Browsers get changes as server-sent
+  events and send theirs with a POST.
+* `tmremote/web/`: the page itself, plain HTML, CSS and JavaScript.
+* `tmremote/demo.py`: the simulated mixer.
+* `tools/build_pyz.py`: packs it all into the one file `dist/tmremote.pyz`.
+
+Tests: `python3 -m unittest discover -s tests`
+
+## Credit
+
+The reverse engineering is the work of
+**[Touchmix-Revive](https://github.com/PupaboiFuccmin/Touchmix-Revive)** by
+PupaboiFuccmin: the message framing, how the mixer is found, the rule that a
+new device must be allowed on the mixer, the settings file, and the range and
+curve of every control were all decoded there, from captures of the official
+Android app against a TouchMix-16. Without those notes this project would
+not exist. If you want a desktop control app rather than a web page, look
+there first.
+
+The code here was written separately from those notes; none of that
+project's code is included.
+
+TouchMix and QSC are trademarks of QSC, LLC. This project has no connection
+with QSC, and QSC does not support it.

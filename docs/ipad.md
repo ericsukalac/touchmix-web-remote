@@ -1,0 +1,157 @@
+# Running it on the iPad
+
+This puts the whole remote on the iPad: no computer, no extra box. Open this
+page on the iPad itself, so the commands can be copied and pasted.
+
+> Nobody has tried this on a real iPad yet. It was built and tested on a
+> desktop computer only. If a step does not behave as described, that is
+> useful to know: see [When it does not work](#when-it-does-not-work).
+
+## What you need
+
+* The iPad, on the internet for the first two steps.
+* The free app **a-Shell** from the App Store. It is a terminal: a screen
+  where commands are typed. The remote runs inside it.
+* Later, the mixer.
+
+## 1. Install a-Shell
+
+Get it here: [a-Shell on the App Store](https://apps.apple.com/us/app/a-shell/id1473805438).
+It is the one called just "a-Shell", by Nicolas Holzschuch. Open it. It shows
+a dark screen with a `$` and a blinking cursor.
+
+## 2. Download the remote
+
+Copy this line, tap in a-Shell, paste, and press return:
+
+```sh
+curl -LO https://github.com/ericsukalac/touchmix-web-remote/releases/latest/download/tmremote.pyz
+```
+
+It takes a second or two and prints a small progress table. The file is tiny
+(about 40 KB). The same line, run again later, fetches the newest version.
+
+## 3. Try it with the pretend mixer
+
+No mixer is needed for this step. Paste this and press return:
+
+```sh
+python3 tmremote.pyz --demo --ipad
+```
+
+After a moment the screen should turn into a mixer with faders:
+
+![The main mix](screenshots/main-mix.png)
+
+Try it out. Nothing here reaches a real mixer.
+
+* Drag a fader up and down. Swipe sideways to see more channels.
+* Tap **MUTE** on a channel.
+* Tap **Aux 1** at the top: the faders turn blue and become the sends to
+  that monitor mix. Tap **Main** to go back.
+* Tap a channel's name for its EQ, compressor and the rest.
+
+If that all works, the iPad side is fine.
+
+**To stop it,** close a-Shell: swipe up from the bottom edge to see the open
+apps and flick a-Shell away.
+
+If the mixer page does not appear and a-Shell instead prints an address like
+`http://127.0.0.1:8080/`, open Safari next to a-Shell in Split View and type
+that address there. a-Shell must stay visible, or iOS stops it.
+
+## 4. With the real mixer
+
+**The first time, turn the amplifiers off or unplug the mixer's outputs.**
+This has never been tried against a real mixer, and a mistake in it could set
+a level nobody intended.
+
+1. Connect the iPad to the same Wi-Fi the official app used: in most setups
+   that is the mixer's own Wi-Fi network (Settings → Wi-Fi on the iPad).
+2. Open a-Shell and run:
+
+   ```sh
+   python3 tmremote.pyz --ipad
+   ```
+
+3. The iPad asks whether a-Shell may find and connect to devices on your
+   local network. Choose **Allow**. (If it was refused by accident: Settings →
+   Privacy & Security → Local Network, switch a-Shell on.)
+4. The page first says it is looking for the mixer. Give it up to half a
+   minute the first time.
+5. Once it has found the mixer it shows the mixer's channels, with an orange
+   bar saying **View only**. That is expected: the mixer does not let a new
+   device change anything until it is allowed.
+
+   ![View only](screenshots/view-only.png)
+
+   On the mixer's own screen press **Menu**, then **Remote Control**, then
+   **Devices**. Find the name the orange bar mentions (it starts with
+   `WebRemote`), select it and switch on its access. Then tap **Check again**
+   on the iPad. The orange bar goes away.
+6. Now compare with the mixer's screen before trusting it:
+   * move a fader on the iPad and watch it move on the mixer;
+   * move one on the mixer and watch the iPad;
+   * a mute, an aux send, one EQ band.
+
+If the mixer is not on its own Wi-Fi but has joined a home or venue network,
+the remote has to be told the mixer's address, which the mixer shows in its
+network settings:
+
+```sh
+python3 tmremote.pyz --ipad --host 192.168.0.50
+```
+
+(with the mixer's real address in place of `192.168.0.50`).
+
+## While mixing
+
+* **Keep a-Shell on screen.** When the iPad locks or another app comes to
+  the front, iOS freezes a-Shell and the remote stops until you come back.
+  It reconnects and catches up with the mixer by itself.
+* Set **Auto-Lock to Never** for the gig: Settings → Display & Brightness →
+  Auto-Lock.
+* The mixer's own screen keeps working throughout, whatever the iPad does.
+
+## Starting it with one tap
+
+Typing the command each time gets old. The Shortcuts app can do it:
+
+1. Open **Shortcuts**, tap **+** for a new shortcut.
+2. Add the action **Execute Command** (search for "a-Shell").
+3. As the command, enter `python3 ~/Documents/tmremote.pyz --ipad`. The
+   `~/Documents/` part is needed here: shortcuts start in a different folder
+   from the one a-Shell opens in.
+4. Tap the small arrow on the action and set it to run **In App**.
+5. Name it, then use Share → **Add to Home Screen**.
+
+In a-Shell itself, the up-arrow key also brings back the last command.
+
+## When it does not work
+
+Three things help whoever is looking into it:
+
+1. **A screenshot of a-Shell** showing what it printed.
+2. **A screenshot of the Connection panel:** tap the mixer name (or the
+   coloured dot) at the top left of the mixer page.
+3. **What this prints** (it only looks, it changes nothing on the mixer):
+
+   ```sh
+   python3 tmremote.pyz --ipad --discover
+   ```
+
+Common cases:
+
+| What you see | What it means |
+|--------------|---------------|
+| `python3: can't open file` | The download in step 2 did not happen in this folder. Run step 2 again, then the command. |
+| "nothing answers at 192.168.1.1" | The iPad is not on the mixer's Wi-Fi, or a-Shell was not allowed onto the local network (step 4.3). |
+| "no TouchMix found at 192.168.1.1" | Something is at that address, but not the mixer: typically a home router. The mixer has joined that network and has another address; use `--host` as above. |
+| It keeps saying "Looking for the mixer" | The first search can take half a minute. After that, tap the mixer name, then **Reload from mixer**. |
+| "View only" does not go away | The name has to be allowed on the mixer itself (step 4.5), then **Check again**. |
+| The page is blank after coming back to a-Shell | Close a-Shell and start again. |
+| The faders move here but not on the mixer, or the wrong thing moves | Stop and report it. That is exactly what the first test is for. |
+
+Please open an issue on
+[GitHub](https://github.com/ericsukalac/touchmix-web-remote/issues) with what
+you found, whether it worked or not.

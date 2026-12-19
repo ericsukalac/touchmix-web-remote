@@ -1,0 +1,10 @@
+{
+  "name": "Mixer Remote",
+  "short_name": "Mixer",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#101316",
+  "theme_color": "#101316",
+  "icons": [{ "src": "icon.png", "sizes": "180x180", "type": "image/png" }]
+}
