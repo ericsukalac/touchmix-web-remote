@@ -1,37 +1,85 @@
 """python3 -m tmremote: start the bridge and serve the web UI."""
 import argparse
 import logging
+import logging.handlers
 import os
-import subprocess
+import platform
 import sys
 import threading
+import time
 
-from . import __version__, discover
+from . import __version__, discover, runner
 from .link import MixerLink, safe_client_name
 from .server import WebUI
 
+log = logging.getLogger('tmremote')
+
 MIXER_AP_ADDRESS = '192.168.1.1'      # the mixer's own address when it runs its own Wi-Fi network
 HTTP_PORT = 8080
+PAGE_WAIT = 8.0                       # how long the built-in browser gets to fetch the page
+LOG_NAME = 'tmremote.log'
 
 
 def say(*args, **kwargs):
-    """print that shows up at once, also when the output is a pipe or the system log."""
-    print(*args, flush=True, **kwargs)
+    """print that shows up at once, also when the output is a pipe or the
+    system log. The text goes to the log file as well."""
+    try:
+        print(*args, flush=True, **kwargs)
+    except (OSError, ValueError):
+        pass                              # the terminal is gone; the log file still gets it
+    log.debug(' '.join(str(a) for a in args), extra={'said': True})
 
 
 def open_in_app(url):
     """Show the page inside the terminal app this runs in. a-Shell on iOS has
     a built-in browser for that; using Safari instead would put a-Shell in the
-    background, where iOS freezes it. Returns True if a browser was started."""
+    background, where iOS freezes it. Returns True if the command worked,
+    which does not yet mean that a page came up.
+
+    Call this on the main thread only: a-Shell finds the window to use
+    through the thread its command runs on, and from any other thread the
+    request is dropped without an error."""
     try:
-        if subprocess.run(['internalbrowser', url]).returncode == 0:
-            return True
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    try:
-        return os.system('internalbrowser "%s"' % url) == 0
+        return os.system('internalbrowser %s' % url) == 0
     except OSError:
         return False
+
+
+def default_log_path():
+    """Beside the single-file program if that is what runs, else in the current folder."""
+    program = sys.argv[0] if sys.argv and sys.argv[0].endswith('.pyz') else ''
+    folder = os.path.dirname(os.path.abspath(program)) if program else os.getcwd()
+    return os.path.join(folder, LOG_NAME)
+
+
+def setup_logging(verbose, path):
+    """Messages to the terminal, and everything in detail to `path` if given.
+    Returns the handlers, for removing them again."""
+    log.setLevel(logging.DEBUG)
+    console = logging.StreamHandler()
+    console.setLevel(logging.DEBUG if verbose else logging.INFO)
+    console.setFormatter(logging.Formatter('%(asctime)s %(message)s', '%H:%M:%S'))
+    console.addFilter(lambda record: not getattr(record, 'said', False))     # say() printed it already
+    handlers = [console]
+    problem = None
+    if path:
+        try:
+            keep = logging.handlers.RotatingFileHandler(path, maxBytes=1000000, backupCount=1, encoding='utf-8')
+            if os.path.getsize(path) > 0:
+                keep.doRollover()             # each run starts a new file; the one before is kept as .1
+            keep.setFormatter(logging.Formatter('%(asctime)s %(threadName)s %(message)s'))
+            handlers.append(keep)
+        except OSError as e:
+            problem = e
+    for handler in handlers:
+        log.addHandler(handler)
+    if problem:
+        say('No log file: cannot write %s (%s).' % (path, problem))
+    log.debug('tmremote %s, Python %s on %s (%s), arguments %s', __version__, platform.python_version(),
+              sys.platform, platform.machine(), sys.argv[1:])
+    hints = sorted(k for k in os.environ if k.startswith(('ASHELL', 'TMUX')) or k in ('BROWSER', 'SHORTCUTS'))
+    log.debug('folder %s; environment hints: %s', os.getcwd(), ', '.join(hints) or 'none')
+    return handlers
 
 
 def find_and_tell(args):
@@ -59,7 +107,8 @@ def find_and_tell(args):
     return 0 if found else 1
 
 
-def main(argv=None):
+def main(argv=None, stop=None):
+    """`stop` is an optional threading.Event that ends the bridge when set."""
     ap = argparse.ArgumentParser(
         prog='python3 -m tmremote',
         description='Web remote for QSC TouchMix-8/16 mixers. Run it on a computer on the same network '
@@ -81,17 +130,36 @@ def main(argv=None):
     ap.add_argument('--discover', action='store_true', help='list the mixers found on the network, then exit')
     ap.add_argument('--dump-config', metavar='FILE',
                     help='save the config the mixer sends (passwords removed), for troubleshooting')
+    ap.add_argument('--log', metavar='FILE',
+                    help='write a detailed log to FILE. With --ipad this is on by default, '
+                         'as %s beside the program' % LOG_NAME)
     ap.add_argument('-v', '--verbose', action='store_true')
     ap.add_argument('--version', action='version', version=__version__)
     args = ap.parse_args(argv)
 
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
-                        format='%(asctime)s %(message)s', datefmt='%H:%M:%S')
-
     if args.discover:
-        return find_and_tell(args)
+        handlers = setup_logging(args.verbose, args.log)
+        try:
+            return find_and_tell(args)
+        finally:
+            for handler in handlers:
+                log.removeHandler(handler)
+                handler.close()
 
-    host = port = fallback = None
+    handlers = setup_logging(args.verbose, args.log or (default_log_path() if args.ipad else None))
+    try:
+        return serve(args, stop or threading.Event())
+    except Exception:
+        log.exception('the bridge stopped on an error')
+        raise
+    finally:
+        for handler in handlers:
+            log.removeHandler(handler)
+            handler.close()
+
+
+def serve(args, stop):
+    host = port = fallback = demo = None
     if args.demo:
         from .demo import DemoMixer
         demo = DemoMixer()
@@ -119,41 +187,54 @@ def main(argv=None):
         ports = list(range(HTTP_PORT, HTTP_PORT + 10)) + [0]
     else:
         ports = [HTTP_PORT]             # people bookmark the address: keep it predictable
-    server = None
+    web = None
     for number in ports:
         try:
-            server = WebUI(bind, number, link)
+            web = WebUI(bind, number, link)
             break
         except OSError as e:
             problem = e
-    if server is None:
+    if web is None:
         say('Cannot listen on port %d: %s. Try --http-port with another number.' % (ports[0], problem),
             file=sys.stderr)
+        if demo is not None:
+            demo.close()
         return 1
-    link.start()
+    url = 'http://127.0.0.1:%d/' % web.port
+    help_text = ('The mixer page did not open by itself. Open %s in Safari, with this app\n'
+                 'kept visible beside it (Split View): iOS freezes it when it is hidden.' % url)
+    waiting = {'since': None}
 
-    addrs = discover.local_addresses() if bind in ('0.0.0.0', '') else [bind]
-    say('Web UI:')
-    for addr in addrs or ['<this computer\'s address>']:
-        say('    http://%s:%d/' % (addr, server.port))
-    say('This controller appears on the mixer as "%s".' % link.client_name)
-    say('Press Ctrl-C to stop.')
+    def on_start():
+        link.start()
+        web.start()
+        addrs = discover.local_addresses() if bind in ('0.0.0.0', '') else [bind]
+        say('Web UI:')
+        for addr in addrs or ['<this computer\'s address>']:
+            say('    http://%s:%d/' % (addr, web.port))
+        say('This controller appears on the mixer as "%s".' % link.client_name)
+        if not args.ipad:
+            say('Press Ctrl-C to stop.')
+            return
+        say('To stop, close this app (swipe it away in the app switcher).')
+        # On this thread, the one the command runs on, and with the server already answering.
+        if open_in_app(url):
+            waiting['since'] = time.monotonic()
+        else:
+            say(help_text)
 
-    if args.ipad:
-        def show():
-            url = 'http://127.0.0.1:%d/' % server.port
-            if not open_in_app(url):
-                say('Could not open the built-in browser. Open %s in Safari, with this app\n'
-                    'kept visible next to it (Split View): iOS freezes it when it is hidden.' % url)
-        threading.Timer(0.5, show).start()
+    def on_tick():
+        # The command can report success without a page coming up, so go by what the server sees.
+        if waiting['since'] is None:
+            return
+        if web.page_hits:
+            log.info('the page is open')
+            waiting['since'] = None
+        elif time.monotonic() - waiting['since'] > PAGE_WAIT:
+            say(help_text)
+            waiting['since'] = None
 
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        link.stop()
-        server.stop()
+    runner.run(stop, link, web, demo, on_start, on_tick)
     return 0
 
 

@@ -29,7 +29,8 @@ curl -LO https://github.com/ericsukalac/touchmix-web-remote/releases/latest/down
 ```
 
 It takes a second or two and prints a small progress table. The file is tiny
-(about 40 KB). The same line, run again later, fetches the newest version.
+(about 50 KB). The same line, run again later, fetches the newest version;
+`python3 tmremote.pyz --version` says which one you have.
 
 ## 3. Try it with the pretend mixer
 
@@ -54,7 +55,10 @@ Try it out. Nothing here reaches a real mixer.
 If that all works, the iPad side is fine.
 
 **To stop it,** close a-Shell: swipe up from the bottom edge to see the open
-apps and flick a-Shell away.
+apps and flick a-Shell away. That is also the way to start over whenever
+something looks stuck. Avoid Ctrl-C in a-Shell: it can leave Python
+half-running, and the next start then fails with "Fatal Python error" until
+a-Shell has been closed like this.
 
 If the mixer page does not appear and a-Shell instead prints an address like
 `http://127.0.0.1:8080/`, open Safari next to a-Shell in Split View and type
@@ -129,12 +133,18 @@ In a-Shell itself, the up-arrow key also brings back the last command.
 
 ## When it does not work
 
-Three things help whoever is looking into it:
+First close a-Shell completely (swipe it away), open it again and run the
+command once more. If it still does not work, these help whoever is looking
+into it:
 
-1. **A screenshot of a-Shell** showing what it printed.
-2. **A screenshot of the Connection panel:** tap the mixer name (or the
+1. **The log.** Every run with `--ipad` writes `tmremote.log` next to
+   `tmremote.pyz`, and keeps the run before it as `tmremote.log.1`. In the
+   Files app they are under On My iPad → a-Shell. The log names the mixer and
+   the network addresses involved, no passwords.
+2. **A screenshot of a-Shell** showing what it printed.
+3. **A screenshot of the Connection panel:** tap the mixer name (or the
    coloured dot) at the top left of the mixer page.
-3. **What this prints** (it only looks, it changes nothing on the mixer):
+4. **What this prints** (it only looks, it changes nothing on the mixer):
 
    ```sh
    python3 tmremote.pyz --ipad --discover
@@ -145,6 +155,8 @@ Common cases:
 | What you see | What it means |
 |--------------|---------------|
 | `python3: can't open file` | The download in step 2 did not happen in this folder. Run step 2 again, then the command. |
+| `Fatal Python error` … `failed to read thread state` | An earlier run is still half-alive inside a-Shell, typically after Ctrl-C. Close a-Shell completely (swipe it away), open it again and run the command once. |
+| Text appears but no mixer page | Version 0.1.0 did this. Download again (step 2). If it still happens, a-Shell prints an address after a few seconds: follow what it says there, and send the log. |
 | "nothing answers at 192.168.1.1" | The iPad is not on the mixer's Wi-Fi, or a-Shell was not allowed onto the local network (step 4.3). |
 | "no TouchMix found at 192.168.1.1" | Something is at that address, but not the mixer: typically a home router. The mixer has joined that network and has another address; use `--host` as above. |
 | It keeps saying "Looking for the mixer" | The first search can take half a minute. After that, tap the mixer name, then **Reload from mixer**. |

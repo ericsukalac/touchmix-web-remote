@@ -152,6 +152,9 @@ What to expect:
   ask the network where the mixer's control port is, so the bridge tries the
   ports the mixer is known to use and, failing that, knocks on the range it
   picks them from (a few seconds).
+* **Stop it by closing a-Shell,** not with Ctrl-C. In a-Shell a command is
+  a thread inside the app, and an interrupted Python can keep the next one
+  from starting until the app has been closed.
 * This depends on a-Shell staying in the App Store. If it ever goes away,
   the same file runs unchanged on a Raspberry Pi or a laptop.
 
@@ -196,7 +199,7 @@ device name causes errors on the mixer.
 
 ```
 python3 -m tmremote [--host IP[:PORT]] [--http-port N] [--bind ADDR] [--name NAME]
-                    [--ipad] [--demo] [--discover] [--dump-config FILE] [-v]
+                    [--ipad] [--demo] [--discover] [--dump-config FILE] [--log FILE] [-v]
 ```
 
 `python3 tmremote.pyz` takes the same options. Build that file yourself with
@@ -211,6 +214,7 @@ python3 -m tmremote [--host IP[:PORT]] [--http-port N] [--bind ADDR] [--name NAM
 | `--name NAME` | The name this controller has on the mixer (default `WebRemote` plus the computer's name) |
 | `--http-port N`, `--bind ADDR` | Where the web page is served (default port 8080, all interfaces) |
 | `--dump-config FILE` | Save the mixer's settings file, passwords blanked, for troubleshooting |
+| `--log FILE` | Write a detailed log. With `--ipad` this is on by default, as `tmremote.log` beside the program |
 | `-v` | More logging |
 
 `http://<bridge>:8080/api/debug` shows the link's counters and the last raw
@@ -270,6 +274,8 @@ project understands it.
 * `tmremote/curves.py`: the scale of each control (fader law, EQ ranges, …).
 * `tmremote/server.py`: the web server. Browsers get changes as server-sent
   events and send theirs with a POST.
+* `tmremote/runner.py`: the main loop. Notices when the device was asleep,
+  and stops everything in one piece.
 * `tmremote/web/`: the page itself, plain HTML, CSS and JavaScript.
 * `tmremote/demo.py`: the simulated mixer.
 * `tools/build_pyz.py`: packs it all into the one file `dist/tmremote.pyz`.

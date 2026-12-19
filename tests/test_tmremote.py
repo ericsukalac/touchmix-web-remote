@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import socket
 import struct
 import subprocess
@@ -19,10 +20,10 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 
-from tmremote import curves, discover, model, protocol as P      # noqa: E402
+from tmremote import __version__, curves, discover, model, protocol as P, runner      # noqa: E402
 from tmremote.demo import DemoMixer                              # noqa: E402
 from tmremote.link import MixerLink, default_client_name, safe_client_name    # noqa: E402
-from tmremote.server import Server, WebUI                        # noqa: E402
+from tmremote.server import WebUI                                # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 
@@ -378,16 +379,15 @@ class ServerTest(unittest.TestCase):
         cls.demo = DemoMixer()
         cls.link = MixerLink(host=cls.demo.host, port=cls.demo.port, client_name='Test-Client')
         cls.link.start()
-        cls.server = Server(('127.0.0.1', 0), cls.link)
-        cls.port = cls.server.server_address[1]
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.web = WebUI('127.0.0.1', 0, cls.link)
+        cls.port = cls.web.port
+        cls.web.start()
         wait_for(lambda: online(cls.link))
 
     @classmethod
     def tearDownClass(cls):
-        cls.server.shutdown()
-        cls.server.server_close()
-        cls.link.stop()
+        cls.web.stop()
+        cls.link.stop(wait=3.0)
         cls.demo.close()
 
     def request(self, method, path, body=None, headers=None):
@@ -602,10 +602,140 @@ class WebUITest(unittest.TestCase):
         wait_for(lambda: ui.server is not first and self.get(ui.port) == 200, timeout=10, what='web UI back on the same port')
 
 
+    def test_check_notices_a_port_nobody_answers_on_and_reopens_it(self):
+        demo = DemoMixer()
+        link = MixerLink(host=demo.host, port=demo.port, client_name='Test-Client')
+        ui = WebUI('127.0.0.1', 0, link)
+        ui.start()
+        self.addCleanup(demo.close)
+        self.addCleanup(ui.stop)
+        wait_for(lambda: self.get(ui.port) == 200, what='web UI up')
+        self.assertTrue(ui.check())
+        self.assertEqual(ui.page_hits, 1)
+        # a listening socket that iOS took away gives no error; from outside it just does not answer
+        free = socket.socket()
+        free.bind(('127.0.0.1', 0))
+        dead_port = free.getsockname()[1]
+        free.close()
+        first, ui.port = ui.server, dead_port
+        self.assertFalse(ui.check())
+        wait_for(lambda: ui.server is not first and ui.check(), timeout=10, what='a new listening socket')
+        self.assertEqual(self.get(dead_port), 200)
+
+
+class RunnerTest(unittest.TestCase):
+    """Stopping in one piece, also when the main loop is taken away, as a-Shell does on Ctrl-C."""
+
+    def parts(self):
+        demo = DemoMixer()
+        link = MixerLink(host=demo.host, port=demo.port, client_name='Test-Client')
+        web = WebUI('127.0.0.1', 0, link)
+        link.start()
+        web.start()
+        wait_for(lambda: online(link), what='link online')
+        return demo, link, web
+
+    def refused(self, port):
+        try:
+            socket.create_connection(('127.0.0.1', port), timeout=1).close()
+            return False
+        except OSError:
+            return True
+
+    def test_lifeline_fires_only_when_the_beats_stop(self):
+        fired = threading.Event()
+        life = runner.Lifeline(fired.set, patience=0.4, interval=0.05)
+        life.start()
+        for _ in range(20):
+            life.beat()
+            time.sleep(0.03)
+        self.assertFalse(fired.is_set())
+        self.assertTrue(fired.wait(3), 'no alarm after the beats stopped')
+        life.join(2)
+
+        quiet = threading.Event()
+        life = runner.Lifeline(quiet.set, patience=0.2, interval=0.05)
+        life.start()
+        life.release()                              # a normal end is not an alarm
+        life.join(2)
+        self.assertFalse(quiet.is_set())
+
+    def test_stopping_leaves_no_thread_behind(self):
+        before = set(threading.enumerate())
+        demo, link, web = self.parts()
+        stream = http.client.HTTPConnection('127.0.0.1', web.port, timeout=10)     # an open event stream
+        stream.request('GET', '/api/events')
+        self.assertEqual(stream.getresponse().status, 200)
+        idle = socket.create_connection(('127.0.0.1', web.port))                    # a browser connection doing nothing
+        self.addCleanup(stream.close)
+        self.addCleanup(idle.close)
+
+        stop = threading.Event()
+        loop = threading.Thread(target=runner.run, args=(stop, link, web, demo))
+        loop.start()
+        time.sleep(0.6)
+        self.assertTrue(loop.is_alive())
+        started = time.time()
+        stop.set()
+        loop.join(10)
+        self.assertFalse(loop.is_alive())
+        self.assertLess(time.time() - started, 6)
+        wait_for(lambda: not (set(threading.enumerate()) - before), timeout=5,
+                 what='all threads gone, still there: %s' % sorted(t.name for t in set(threading.enumerate()) - before))
+        self.assertTrue(self.refused(web.port))
+        self.assertTrue(self.refused(demo.port))
+
+    def test_bridge_stops_itself_when_the_main_loop_is_gone(self):
+        class StallingStop:
+            """The stop event of a main loop that, after a few rounds, never comes back from
+            waiting: what the rest of the program sees when that thread is ended from outside."""
+            def __init__(self):
+                self.flag, self.rounds = threading.Event(), 0
+
+            def wait(self, timeout):
+                self.rounds += 1
+                if self.rounds > 3:
+                    self.flag.wait()
+                    return True
+                return self.flag.wait(timeout)
+
+            def set(self):
+                self.flag.set()
+
+            def is_set(self):
+                return self.flag.is_set()
+
+        before = set(threading.enumerate())
+        demo, link, web = self.parts()
+        stop = StallingStop()
+        with mock.patch.object(runner, 'ORPHANED_AFTER', 1.0), self.assertLogs('tmremote', level='WARNING') as logs:
+            loop = threading.Thread(target=runner.run, args=(stop, link, web, demo))
+            loop.start()
+            wait_for(lambda: not link.is_alive(), timeout=8, what='link stopped by the lifeline')
+            loop.join(5)
+        self.assertIn('main loop has stopped', ' '.join(logs.output))
+        self.assertTrue(self.refused(web.port))
+        wait_for(lambda: not (set(threading.enumerate()) - before), timeout=5, what='all threads gone')
+
+    def test_simulator_reopens_a_dead_listening_socket(self):
+        demo = DemoMixer()
+        self.addCleanup(demo.close)
+        self.assertTrue(demo.check())
+        port = demo.port
+        demo._shut(demo.srv)                       # what iOS does to a frozen app
+        self.assertFalse(demo.check())             # notices, and listens again
+        self.assertTrue(demo.check())
+        self.assertEqual(demo.port, port)
+        self.assertEqual(discover.probe('127.0.0.1', port)[0], 'mixer')
+
+
 class PackagingTest(unittest.TestCase):
 
-    def start(self, command, cwd):
-        proc = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    def start(self, command, cwd, env=None):
+        full = dict(os.environ, PYTHONPATH=ROOT)
+        full.update(env or {})
+        proc = subprocess.Popen(command, cwd=cwd, env=full, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True)
         self.addCleanup(proc.stdout.close)
         self.addCleanup(proc.wait)
         self.addCleanup(proc.terminate)
@@ -620,6 +750,24 @@ class PackagingTest(unittest.TestCase):
     def url(self, lines):
         match = re.search(r'http://127\.0\.0\.1:(\d+)/', ''.join(lines))
         return int(match.group(1)) if match else None
+
+    def folder(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return tmp.name
+
+    def fake_browser(self, folder, loads_the_page):
+        """A stand-in for a-Shell's `internalbrowser` command. Returns the environment to run with."""
+        os.mkdir(os.path.join(folder, 'bin'))
+        script = os.path.join(folder, 'bin', 'internalbrowser')
+        with open(script, 'w') as f:
+            f.write('#!/bin/sh\necho "$1" >> "$MARK"\n')
+            if loads_the_page:
+                f.write('exec "$PY" -c "import sys, urllib.request; '
+                        'urllib.request.urlopen(sys.argv[1], timeout=5).read()" "$1"\n')
+        os.chmod(script, 0o755)
+        return {'PATH': os.path.join(folder, 'bin') + os.pathsep + os.environ.get('PATH', ''),
+                'MARK': os.path.join(folder, 'opened'), 'PY': sys.executable}
 
     def test_single_file_build_runs_on_its_own(self):
         sys.path.insert(0, os.path.join(ROOT, 'tools'))
@@ -647,7 +795,7 @@ class PackagingTest(unittest.TestCase):
             pass                                  # something else already has it: just as good
         busy.listen()
         self.addCleanup(busy.close)
-        _, lines = self.start([sys.executable, '-m', 'tmremote', '--demo', '--ipad'], ROOT)
+        _, lines = self.start([sys.executable, '-m', 'tmremote', '--demo', '--ipad'], self.folder())
         wait_for(lambda: self.url(lines), what='address printed')
         self.assertNotEqual(self.url(lines), 8080)
         proc, lines = self.start([sys.executable, '-m', 'tmremote', '--demo', '--bind', '127.0.0.1'], ROOT)
@@ -663,11 +811,68 @@ class PackagingTest(unittest.TestCase):
 
     def test_ipad_mode_serves_this_device_only_and_explains_itself(self):
         # on a desktop there is no a-Shell browser to open, so it must fall back to instructions
-        _, lines = self.start([sys.executable, '-m', 'tmremote', '--demo', '--ipad', '--http-port', '0'], ROOT)
+        _, lines = self.start([sys.executable, '-m', 'tmremote', '--demo', '--ipad', '--http-port', '0'],
+                              self.folder())
         wait_for(lambda: 'Split View' in ''.join(lines), what='fallback instructions')
         out = ''.join(lines)
         self.assertIsNotNone(self.url(lines))
         self.assertEqual(re.findall(r'http://([0-9.]+):', out.split('This controller')[0]), ['127.0.0.1'])
+
+    # a-Shell drops a request to open its browser unless it comes from the thread the command runs on
+    OPEN_ON_WHICH_THREAD = (
+        'import os, sys, threading\n'
+        'from tmremote import __main__ as m\n'
+        'real = os.system\n'
+        'def system(command):\n'
+        '    on_main = threading.current_thread() is threading.main_thread()\n'
+        '    print("OPENED-ON-MAIN" if on_main else "OPENED-ON-OTHER", flush=True)\n'
+        '    return real(command)\n'
+        'os.system = system\n'
+        'm.PAGE_WAIT = %s\n'
+        'sys.exit(m.main(["--demo", "--ipad", "--http-port", "0"]))\n')
+
+    def test_ipad_mode_opens_the_page_from_the_main_thread_and_stops_cleanly(self):
+        folder = self.folder()
+        proc, lines = self.start([sys.executable, '-c', self.OPEN_ON_WHICH_THREAD % '8.0'], folder,
+                                 self.fake_browser(folder, loads_the_page=True))
+        wait_for(lambda: 'the page is open' in ''.join(lines), what='page seen by the server')
+        out = ''.join(lines)
+        self.assertIn('OPENED-ON-MAIN', out)
+        self.assertNotIn('OPENED-ON-OTHER', out)
+        with open(os.path.join(folder, 'opened')) as f:
+            self.assertEqual(f.read().strip(), 'http://127.0.0.1:%d/' % self.url(lines))
+
+        proc.send_signal(signal.SIGINT)
+        wait_for(lambda: proc.poll() is not None, what='exit after Ctrl-C')
+        self.assertEqual(proc.returncode, 0)
+        out = ''.join(lines)
+        self.assertNotIn('Split View', out)
+        self.assertNotIn('Traceback', out)
+
+        with open(os.path.join(folder, 'tmremote.log')) as f:          # --ipad keeps a log by default
+            log_text = f.read()
+        self.assertIn('tmremote %s, Python' % __version__, log_text)
+        self.assertIn('the page is open', log_text)
+        self.assertIn('Demo mode', log_text)
+        self.assertIn('bridge stopped', log_text)
+
+    def test_ipad_mode_says_what_to_do_when_no_page_comes_up(self):
+        # the command reports success and nothing happens: seen from outside, a-Shell does just that
+        folder = self.folder()
+        _, lines = self.start([sys.executable, '-c', self.OPEN_ON_WHICH_THREAD % '0.5'], folder,
+                              self.fake_browser(folder, loads_the_page=False))
+        wait_for(lambda: 'did not open by itself' in ''.join(lines), what='instructions after the wait')
+        self.assertIn('Split View', ''.join(lines))
+        self.assertTrue(os.path.exists(os.path.join(folder, 'opened')))
+
+    def test_a_second_run_keeps_the_log_of_the_one_before(self):
+        folder = self.folder()
+        for _ in range(2):
+            proc, lines = self.start([sys.executable, '-m', 'tmremote', '--demo', '--ipad', '--http-port', '0'], folder)
+            wait_for(lambda: 'Split View' in ''.join(lines), what='started')
+            proc.send_signal(signal.SIGINT)
+            wait_for(lambda: proc.poll() is not None, what='exit')
+        self.assertEqual(sorted(os.listdir(folder)), ['tmremote.log', 'tmremote.log.1'])
 
 
 if __name__ == '__main__':

@@ -13,6 +13,7 @@ and the UI work together; it cannot prove they match a real mixer.
 import socket
 import struct
 import threading
+import time
 import zlib
 from xml.sax.saxutils import quoteattr
 
@@ -179,19 +180,66 @@ class DemoMixer:
         self.params = {}                 # index -> dict(top, section, name, type, value, text, curve)
         self.order = []                  # [(top, [(section, [index])])] in file order
         self.received = []               # (kind, payload) of everything clients sent
-        self.clients = []
+        self.clients = []                # connections that have said hello
+        self._book = threading.Lock()    # guards the two sets below
+        self._conns = set()              # every open connection
+        self._threads = set()
+        self._closed = False
         self._build()
 
-        self.srv = socket.socket()
+        self.host, self.port = host, port
+        self._listen()
+
+    def _listen(self):
+        srv = socket.socket()
         try:
-            self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            self.srv.bind((host, port))
-            self.srv.listen()
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind((self.host, self.port))
+            srv.listen()
         except OSError:
-            self.srv.close()
+            srv.close()
             raise
-        self.host, self.port = self.srv.getsockname()
-        threading.Thread(target=self._accept, name='demo-mixer', daemon=True).start()
+        self.srv = srv
+        self.host, self.port = srv.getsockname()
+        self._spawn(self._accept, (srv,), 'demo-mixer')
+
+    def _spawn(self, target, args, name):
+        def work():
+            try:
+                target(*args)
+            finally:
+                with self._book:
+                    self._threads.discard(threading.current_thread())
+        thread = threading.Thread(target=work, name=name, daemon=True)
+        with self._book:
+            self._threads.add(thread)
+        thread.start()
+
+    def check(self):
+        """True if the simulator still takes connections. If its listening
+        socket has died (iOS takes them from a frozen app), open a new one on
+        the same port."""
+        if self._closed:
+            return False
+        try:
+            socket.create_connection((self.host, self.port), timeout=1.0).close()
+            return True
+        except OSError:
+            pass
+        self._shut(self.srv)
+        try:
+            self._listen()
+        except OSError:
+            pass                       # the port is not free yet: the next check tries again
+        return False
+
+    @staticmethod
+    def _shut(sock):
+        try:
+            sock.shutdown(socket.SHUT_RDWR)     # wakes a thread blocked on it; close alone does not
+        except OSError:
+            pass
+        sock.close()
 
     # ------------------------------------------------------------ config
 
@@ -277,24 +325,30 @@ class DemoMixer:
                 pass
 
     def close(self):
-        try:
-            self.srv.shutdown(socket.SHUT_RDWR)     # wakes the accept thread so the port is freed now
-        except OSError:
-            pass
-        self.srv.close()
-        for c in list(self.clients):
+        """Stop listening, drop every client, and wait for the threads."""
+        self._closed = True
+        self._shut(self.srv)
+        with self._book:
+            conns, threads = list(self._conns), list(self._threads)
+        for c in conns:
             try:
                 c.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
+        deadline = time.monotonic() + 2.0
+        for thread in threads:
+            if thread is not threading.current_thread():
+                thread.join(max(0.0, deadline - time.monotonic()))
 
-    def _accept(self):
+    def _accept(self, srv):
         while True:
             try:
-                conn, _ = self.srv.accept()
+                conn, _ = srv.accept()
             except OSError:
                 return
-            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+            with self._book:
+                self._conns.add(conn)
+            self._spawn(self._serve, (conn,), 'demo-client')
 
     @staticmethod
     def _file(name, data, folder):
@@ -340,4 +394,6 @@ class DemoMixer:
         finally:
             if conn in self.clients:
                 self.clients.remove(conn)
+            with self._book:
+                self._conns.discard(conn)
             conn.close()

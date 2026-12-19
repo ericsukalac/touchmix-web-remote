@@ -11,6 +11,7 @@ import json
 import logging
 import pkgutil
 import queue
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -70,6 +71,8 @@ class Handler(BaseHTTPRequestHandler):
         link = self.server.link
         if path in STATIC:
             name, ctype = STATIC[path]
+            if name == 'index.html':
+                self.server.shared.page_hits += 1
             try:
                 # through the package loader, so it also works from the single-file build
                 self._send(200, pkgutil.get_data(__package__, 'web/' + name), ctype)
@@ -147,9 +150,10 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, link):
+    def __init__(self, address, link, shared):
         super().__init__(address, Handler)
         self.link = link
+        self.shared = shared            # the WebUI: what outlives one listening socket
         self._accept_failures = 0
 
     def get_request(self):
@@ -165,40 +169,111 @@ class Server(ThreadingHTTPServer):
         self._accept_failures = 0
         return request
 
+    def process_request(self, request, client_address):
+        # as the stock threading server, but the thread and its connection are kept track of
+        thread = threading.Thread(target=self._work, args=(request, client_address), name='http', daemon=True)
+        self.shared.track(thread, request)
+        thread.start()
+
+    def _work(self, request, client_address):
+        try:
+            self.process_request_thread(request, client_address)
+        finally:
+            self.shared.untrack(threading.current_thread(), request)
+
     def handle_error(self, request, client_address):
         log.debug('http connection from %s ended with an error', client_address, exc_info=True)
 
 
 class WebUI:
-    """Keeps the web server up. iOS takes a suspended app's sockets away, so
-    after the iPad comes back from another app the listening socket can be
-    dead; when that happens it is opened again on the same port."""
+    """The web server, kept alive and stoppable.
+
+    iOS takes a frozen app's sockets away, so after the iPad comes back from
+    another app the listening socket can be dead. Sometimes that shows as an
+    error on it and sometimes not at all, which is why check() also tests it
+    from the outside. Either way it is opened again on the same port."""
 
     def __init__(self, bind, port, link):
         self.bind, self.link = bind, link
-        self.server = Server((bind, port), link)       # raises OSError if the port is taken
-        self.port = self.server.server_address[1]
+        self.page_hits = 0                              # times the page itself was fetched
+        self._lock = threading.Lock()
+        self._threads, self._conns = set(), set()
         self._stopped = threading.Event()
+        self._serving = threading.Event()
+        self._thread = None
+        self.server = Server((bind, port), link, self)  # raises OSError if the port is taken
+        self.port = self.server.server_address[1]
+
+    def track(self, thread, conn):
+        with self._lock:
+            self._threads.add(thread)
+            self._conns.add(conn)
+
+    def untrack(self, thread, conn):
+        with self._lock:
+            self._threads.discard(thread)
+            self._conns.discard(conn)
+
+    def start(self):
+        """Serve in a thread of its own."""
+        self._thread = threading.Thread(target=self.serve_forever, name='web', daemon=True)
+        self._thread.start()
 
     def serve_forever(self):
         while not self._stopped.is_set():
+            self._serving.set()
             try:
                 self.server.serve_forever(poll_interval=0.25)
             except (ListenerBroken, OSError, ValueError):
                 log.warning('web server socket lost, opening it again')
+            finally:
+                self._serving.clear()
             self.server.server_close()
             while not self._stopped.is_set():
                 try:
-                    self.server = Server((self.bind, self.port), self.link)
+                    self.server = Server((self.bind, self.port), self.link, self)
                     break
                 except OSError as e:
                     log.debug('cannot reopen port %d yet: %s', self.port, e)
                     self._stopped.wait(0.5)
 
+    def _interrupt(self):
+        """Make a running serve_forever return."""
+        if self._serving.is_set():
+            # shutdown() waits for the serving loop; never wait on it without a limit
+            helper = threading.Thread(target=self.server.shutdown, name='web-shutdown', daemon=True)
+            helper.start()
+            helper.join(2.0)
+
+    def check(self):
+        """True if the page can be reached. If not, the listening socket is
+        replaced by a new one."""
+        if self._stopped.is_set():
+            return False
+        host = '127.0.0.1' if self.bind in ('', '0.0.0.0') else self.bind
+        try:
+            socket.create_connection((host, self.port), timeout=1.0).close()
+            return True
+        except OSError:
+            log.warning('the web server does not answer on port %d, opening it again', self.port)
+            self._interrupt()
+            return False
+
     def stop(self):
+        """Stop serving, end every open connection and wait for the threads."""
         self._stopped.set()
-        # shutdown() waits for a running serve_forever and would wait forever without one
-        t = threading.Thread(target=self.server.shutdown, daemon=True)
-        t.start()
-        t.join(2.0)
+        self._interrupt()
+        self.link.close_subscribers()                 # ends the event streams
+        with self._lock:
+            conns, threads = list(self._conns), list(self._threads)
+        for conn in conns:
+            try:
+                conn.shutdown(socket.SHUT_RDWR)       # ends connections that sit idle
+            except OSError:
+                pass
+        deadline = time.monotonic() + 2.0
+        me = threading.current_thread()
+        for thread in threads + [self._thread]:
+            if thread is not None and thread is not me:
+                thread.join(max(0.0, deadline - time.monotonic()))
         self.server.server_close()

@@ -159,10 +159,24 @@ class MixerLink(threading.Thread):
         self._kick.set()
         self._close_socket()
 
-    def stop(self):
+    def stop(self, wait=0):
+        """End the session and the thread. With `wait`, give the thread that
+        many seconds to finish before returning."""
         self._stop.set()
         self._kick.set()
         self._close_socket()
+        if wait and self.is_alive() and threading.current_thread() is not self:
+            self.join(wait)
+
+    def close_subscribers(self):
+        """End every browser's event stream."""
+        with self.lock:
+            subs, self.subscribers = list(self.subscribers), set()
+        for sub in subs:
+            if not sub.put(None):
+                with sub.q.mutex:
+                    sub.q.queue.clear()
+                sub.put(None)
 
     def debug_info(self):
         with self.lock:
@@ -229,7 +243,8 @@ class MixerLink(threading.Thread):
         # No mDNS answer (always the case on an iPad): ask the mixer itself.
         known = tuple(dict.fromkeys(p for p in (self._last_port,) + discover.KNOWN_PORTS if p))
         scan = time.monotonic() >= self._next_scan
-        port, reason = discover.find_port(host, known=known, scan=scan, scan_range=self.scan_range)
+        port, reason = discover.find_port(host, known=known, scan=scan, scan_range=self.scan_range,
+                                          stop=self._stop)
         if port:
             self._next_scan, self._scan_pause = 0.0, SCAN_PAUSE
             return host, port
@@ -316,6 +331,11 @@ class MixerLink(threading.Thread):
         finally:
             closed.set()
             self._wake.set()
+            try:
+                sock.shutdown(socket.SHUT_RDWR)      # frees a writer stuck in a send
+            except OSError:
+                pass
+            writer.join(2.0)
 
     def _writer(self, sock, closed):
         """Sends polls and queued parameter changes. Changes to the same

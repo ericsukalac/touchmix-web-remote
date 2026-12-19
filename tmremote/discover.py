@@ -188,13 +188,14 @@ def probe(ip, port, connect_timeout=0.3, read_timeout=1.0):
         sock.close()
 
 
-def locate(ip, known=KNOWN_PORTS, scan=True, scan_range=SCAN_RANGE, budget=25.0, workers=48):
+def locate(ip, known=KNOWN_PORTS, scan=True, scan_range=SCAN_RANGE, budget=25.0, workers=48, stop=None):
     """Find the mixer's control port at `ip` by connecting: first the ports it
     is known to use, then, if `scan`, every port in `scan_range`.
 
     Returns (mixer, reason). mixer is {'ip', 'port', 'name', 'model'} like an
     entry from browse(), or None; reason then says why: 'unreachable' (nothing
-    at that address answers) or 'not found'."""
+    at that address answers) or 'not found'. `stop` is an optional
+    threading.Event that calls the search off."""
     def hit(port, greeting):
         return {'ip': ip, 'port': port, 'name': greeting[0], 'model': greeting[1]}
 
@@ -210,15 +211,15 @@ def locate(ip, known=KNOWN_PORTS, scan=True, scan_range=SCAN_RANGE, budget=25.0,
         return None, 'not found'
 
     deadline = time.monotonic() + budget
-    found, stop = [], threading.Event()
+    found, done = [], threading.Event()
 
     def knock(port):
-        if stop.is_set() or time.monotonic() > deadline:
+        if done.is_set() or time.monotonic() > deadline or (stop is not None and stop.is_set()):
             return
         state, greeting = probe(ip, port)
         if state == 'mixer':
             found.append(hit(port, greeting))
-            stop.set()
+            done.set()
 
     # iOS allows a process only a few hundred open sockets, hence the modest pool
     with ThreadPoolExecutor(max_workers=workers) as pool:
