@@ -7,16 +7,19 @@ on firmware 3.0.9551. Its `docs/PROTOCOL.md` is the original source and goes
 deeper in places. This page restates what this project relies on, in the
 shape the code uses it.
 
-Nothing here has yet been confirmed against a mixer by this project. Where
-something is a guess, it says so.
+This project has confirmed a small part of it against one real TouchMix-16,
+on that same firmware (December 2026): finding the port, the greeting, the
+transfer of the settings and access files, and faders that track the mixer.
+Where something is a guess, it says so.
 
 ## Transport
 
 * Plain TCP. Not HTTP, no TLS.
 * All integers are little-endian; floats are 32-bit IEEE 754.
 * The mixer picks its control port itself. It has been seen on 42217 and,
-  after a reboot, on 54596; both are in the range Linux hands out for "any
-  free port" (32768–60999, up to 61000 on older kernels).
+  after a reboot, on 54596; a second mixer was on 51686. All three are in
+  the range Linux hands out for "any free port" (32768–60999, up to 61000 on
+  older kernels).
 * The mixer advertises the port over mDNS/DNS-SD as service
   `_ds2inet._tcp`. The TXT record carries the device type.
 * On its own Wi-Fi network the mixer is 192.168.1.1. It can also join an
@@ -35,8 +38,8 @@ something is a guess, it says so.
 2. The same question sent to the mixer's address alone, by ordinary unicast
    UDP to port 5353 (RFC 6762, sections 5.5 and 6.7). mDNS responders answer
    it like the multicast one. This needs the mixer's address but no
-   multicast. Checked against Avahi; whether the mixer's responder answers
-   is not known yet.
+   multicast. Checked against Avahi, and a real TouchMix-16 answered it at
+   once (seen from an iPad, December 2026).
 3. Connecting: the mixer speaks first, so a port that greets with a hello
    message is the one. Ports 22, 23 and 12865, where the mixer runs other
    services, are never tried.
@@ -138,7 +141,9 @@ message. Rights are granted on the mixer's own screen (Menu → Remote Control
 → Devices in QSC's documentation) and are listed in the client's settings
 file under `Effect Name="Access"`. This project reconnects to pick up a
 change ("Check again" on the page); whether the mixer also announces it to a
-connected client is not known.
+connected client is not known. A real mixer has been seen to send the access
+file a second time in the middle of a session, with the same rights in it;
+what prompted that is not known.
 
 QSC's support pages warn that apostrophes, dashes and commas in a device
 name cause errors, so this project uses letters and digits only.

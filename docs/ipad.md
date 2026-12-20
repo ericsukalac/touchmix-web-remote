@@ -7,8 +7,10 @@ page on the iPad itself, so the commands can be copied and pasted.
 > (December 2026). Step 4: with version 0.1.3, one real TouchMix-16 was found
 > at once, its settings loaded, and the faders track the mixer. The other
 > controls have not been compared with the mixer one by one yet, and a few
-> things below are marked "untried". If a step does not behave as described,
-> that is useful to know: see [When it does not work](#when-it-does-not-work).
+> things below are marked "untried", among them the keys for getting back to
+> the mixer page and for stopping, new in 0.1.4. If a step does not behave as
+> described, that is useful to know: see
+> [When it does not work](#when-it-does-not-work).
 
 ## What you need
 
@@ -32,7 +34,7 @@ curl -LO https://github.com/ericsukalac/touchmix-web-remote/releases/latest/down
 ```
 
 It takes a second or two and prints a small progress table. The file is tiny
-(about 50 KB). The same line, run again later, fetches the newest version;
+(under 60 KB). The same line, run again later, fetches the newest version;
 `python3 tmremote.pyz --version` says which one you have.
 
 ## 3. Try it with the pretend mixer
@@ -58,12 +60,28 @@ Try it out. Nothing here reaches a real mixer.
 If that all works, the iPad side is fine. This step has been run on a real
 iPad.
 
-**To stop it,** close a-Shell: swipe up from the bottom edge to see the open
-apps and flick a-Shell away. That is also the way to start over whenever
-something looks stuck. Avoid Ctrl-C in a-Shell: it can leave Python
-half-running, and the next start then fails with "Fatal Python error" until
-a-Shell has been closed like this. (That error has been seen on a real iPad.
-Newer versions are built to cope with Ctrl-C, but that is untried.)
+### Getting back to the mixer page, and stopping
+
+The mixer page covers a-Shell's command line. If you find yourself back at
+the command line while the remote is still running, these work there (new in
+version 0.1.4, and untried on a real iPad):
+
+* **Press Return,** and the mixer page comes back.
+* **Type `q` and press Return** to stop the remote. a-Shell prints
+  `Stopped.` and shows its `$` again.
+
+a-Shell has a button of its own for the first: once the page has been shown,
+a globe appears in the row of buttons above a-Shell's keyboard, left of the
+arrows, and tapping it brings the page back. That is what a-Shell's own files
+say; it is untried here, and works with any version of the remote.
+
+Closing a-Shell stops it too, and is the way to start over whenever something
+looks stuck: swipe up from the bottom edge to see the open apps and flick
+a-Shell away.
+
+Do not count on Ctrl-C. With version 0.1.3 it did nothing on a real iPad.
+With the first version it left Python half-running, and the next start then
+failed with "Fatal Python error" until a-Shell had been closed.
 
 If the mixer page does not appear and a-Shell instead prints an address like
 `http://127.0.0.1:8080/`, open Safari next to a-Shell in Split View and type
@@ -117,8 +135,9 @@ could set a level nobody intended.
 
 * **Keep a-Shell on screen.** When the iPad locks or another app comes to
   the front, iOS freezes a-Shell and the remote stops until you come back.
-  It is built to reconnect and catch up with the mixer by itself (untried on
-  a real iPad). If it stays stuck, close a-Shell and start it again.
+  It then reconnects and catches up with the mixer by itself (seen on a real
+  iPad: within three seconds, after two minutes away). If it stays stuck,
+  close a-Shell and start it again.
 * Set **Auto-Lock to Never** for the gig: Settings → Display & Brightness →
   Auto-Lock.
 * The mixer's own screen keeps working throughout, whatever the iPad does.
@@ -147,7 +166,8 @@ into it:
 1. **The log.** Every run with `--ipad` writes `tmremote.log` next to
    `tmremote.pyz`, and keeps the run before it as `tmremote.log.1`. In the
    Files app they are under On My iPad → a-Shell. The log names the mixer and
-   the network addresses involved, no passwords.
+   the network addresses involved, and says which controls were changed, by
+   their numbers in the mixer's settings. No passwords.
 2. **A screenshot of a-Shell** showing what it printed.
 3. **A screenshot of the Connection panel:** tap the mixer name (or the
    coloured dot) at the top left of the mixer page.
@@ -164,6 +184,8 @@ Common cases:
 |--------------|---------------|
 | `python3: can't open file` | The download in step 2 did not happen in this folder. Run step 2 again, then the command. |
 | `Fatal Python error` … `failed to read thread state` | An earlier run is still half-alive inside a-Shell, for example after Ctrl-C. Close a-Shell completely (swipe it away), open it again and run the command once. |
+| The mixer page is gone and a-Shell shows its command line, without a `$` at the end | The remote is still running. Press Return and the page comes back. This needs version 0.1.4 or newer; with an older one, close a-Shell, open it again, download again (step 2) and start over. |
+| Ctrl-C does nothing | Type `q` and press Return instead (version 0.1.4 or newer), or close a-Shell. |
 | Text appears but no mixer page | An old version: 0.1.0 could not open the page. Download again (step 2). If it still happens, a-Shell prints an address after a few seconds: follow what it says there, and send the log. |
 | The page opens but never connects, even with `--demo`, and a-Shell keeps printing `mixer link failed` | Versions before 0.1.2 did this on the iPad. Close a-Shell, open it again, download again (step 2) and check that `python3 tmremote.pyz --version` prints 0.1.2 or newer. |
 | "nothing answers at …" although the mixer is on and at that address | Versions before 0.1.3 said this about a real mixer. Close a-Shell, open it again, download again (step 2) and check that `python3 tmremote.pyz --version` prints 0.1.3 or newer. |

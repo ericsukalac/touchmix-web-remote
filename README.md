@@ -152,21 +152,28 @@ What to expect:
 
 * **a-Shell has to stay on screen.** iOS freezes an app that is in the
   background or behind the lock screen, and the mixer connection goes with
-  it. Coming back, the bridge is built to reconnect and reload everything
-  from the mixer by itself. Set Auto-Lock to Never while mixing (Settings →
-  Display & Brightness).
+  it. Coming back, the bridge reconnects and reloads everything from the
+  mixer by itself (seen on the iPad: within three seconds, after two minutes
+  away). Set Auto-Lock to Never while mixing (Settings → Display &
+  Brightness).
 * **It needs the mixer's address.** An iPad app is not allowed to ask the
   whole network where the mixer is. On the mixer's own Wi-Fi the address is
   always 192.168.1.1 and nothing has to be typed; if the mixer has joined
   your network, give its address with `--host`. The bridge then asks the
-  mixer itself for its control port. If that gets no answer, it tries the
+  mixer itself for its control port, which a real TouchMix-16 answers at
+  once. If that gets no answer, it tries the
   mixer's ports one by one, which can take a few minutes; the page shows how
   far it is.
-* **Stop it by closing a-Shell,** not with Ctrl-C. In a-Shell a command is
-  a thread inside the app, and a Python that was cut short keeps the next
-  one from starting until the app has been closed (seen on the iPad, as
-  "Fatal Python error … failed to read thread state"). Since 0.1.1 the
-  bridge is built to survive Ctrl-C; whether it does on the iPad is untried.
+* **The page covers a-Shell's command line, and the keyboard there still
+  works** (new in 0.1.4, untried on the iPad). Back at the command line with
+  the bridge still running, press Return and the mixer page comes back. To
+  stop the bridge, type `q` there and press Return. Closing a-Shell stops
+  it too.
+* **Do not count on Ctrl-C.** With 0.1.3 it did nothing at all on the iPad.
+  With 0.1.0 it cut Python short, and in a-Shell, where a command is a
+  thread inside the app, that kept the next one from starting until the app
+  had been closed (seen on the iPad, as "Fatal Python error … failed to read
+  thread state").
 * This depends on a-Shell staying in the App Store. If it ever goes away,
   the same file runs unchanged on a Raspberry Pi or a laptop.
 
@@ -220,13 +227,13 @@ python3 -m tmremote [--host IP[:PORT]] [--http-port N] [--bind ADDR] [--name NAM
 | Option | What it does |
 |--------|--------------|
 | `--host IP[:PORT]` | The mixer's address, when it is not found by itself |
-| `--ipad` | For running inside a-Shell on the iPad: serve only the iPad itself, look for the mixer at 192.168.1.1 unless `--host` says otherwise, open the page in a-Shell's browser |
+| `--ipad` | For running inside a-Shell on the iPad: serve only the iPad itself, look for the mixer at 192.168.1.1 unless `--host` says otherwise, open the page in a-Shell's browser. While it runs, Return typed in a-Shell shows the page again, and `q` and Return stops it |
 | `--demo` | A simulated TouchMix-16 instead of a real one |
 | `--discover` | Look for mixers, print what was found, and stop |
 | `--name NAME` | The name this controller has on the mixer (default `WebRemote` plus the computer's name) |
 | `--http-port N`, `--bind ADDR` | Where the web page is served (default port 8080, all interfaces) |
 | `--dump-config FILE` | Save the mixer's settings file, passwords blanked, for troubleshooting |
-| `--log FILE` | Write a detailed log. With `--ipad` this is on by default, as `tmremote.log` beside the program |
+| `--log FILE` | Write a detailed log. With `--ipad` this is on by default, as `tmremote.log` beside the program. Changes to controls are summed up every two seconds, by control number and final value |
 | `-v` | More logging |
 
 `http://<bridge>:8080/api/debug` shows the link's counters and the last raw
@@ -274,6 +281,20 @@ Known so far:
   on a home network and its address given with `--host`: the bridge found
   the mixer at once, loaded its settings, and the faders track the mixer
   (first report, December 2026). Nothing more than that has been checked.
+* **The mixer says where its control port is when asked directly.** The log
+  of that first connection has the answer less than half a second after the
+  start, so no search was needed. The port was 51686 that day, the third
+  different one seen.
+* **It picks up again after the iPad was away.** In the same log a-Shell
+  stood still for two minutes. Within three seconds of coming back, the
+  bridge had reconnected and reloaded the mixer's settings.
+* **The simulator is the size of the real thing.** The real mixer reported
+  firmware 3.0.9551, 49 channels and 2356 controls. The simulator, written
+  from Touchmix-Revive's notes on that firmware, gives the same numbers.
+* **Ctrl-C does nothing in a-Shell** with 0.1.3 (reported from the iPad),
+  and there was no way back to the mixer page from a-Shell's command line.
+  Version 0.1.4 answers both with keys typed there; see
+  [Inside a-Shell](#inside-a-shell).
 * **The tests pass on Python 3.8 to 3.14,** on Linux, against the simulator.
 
 Open points, roughly in order of how much they matter:
@@ -281,11 +302,9 @@ Open points, roughly in order of how much they matter:
 | Question | How to settle it |
 |----------|------------------|
 | Which controls match the real mixer? Faders are reported to track; mutes, pans, sends, EQ, dynamics, groups and the output settings have not been compared | Go through them against the mixer's own screen, in both directions, and note what differs. A file from `--dump-config` shows what the mixer calls each control |
-| Did the mixer tell its port when asked directly, or did the search of its ports find it? The first connection was immediate, which suggests the former | `tmremote.log` says; so does `python3 tmremote.pyz --ipad --discover --host <mixer's address>` |
-| On the iPad, does it pick up again after a-Shell was in the background or the iPad was locked? | During the demo, switch to another app for a minute, come back and move a fader |
-| On the iPad, does Ctrl-C now stop it so that it can be started again without closing a-Shell? | Try it during the demo; `tmremote.log` shows what happened |
+| On the iPad with 0.1.4: at a-Shell's command line, does Return bring the mixer page back? Does `q` and Return stop the bridge, and can it then be started again without closing a-Shell? Does Ctrl-C do anything now? | Try each during the demo; `tmremote.log` records how a stop came about |
 | On the iPad, does starting it from a Shortcut work as the guide describes? | The steps in the [iPad guide](docs/ipad.md#starting-it-with-one-tap) |
-| Does the mixer's control port move around? It has been seen on 42217 and 54596 | Note the port in the Connection panel over a few power cycles |
+| When does the mixer's control port change? It has been seen on 42217, 54596 and 51686 | Note the port in the Connection panel over a few power cycles |
 | Which of "Filter in" and "Band on" is the low-cut button on the mixer's screen? | Toggle each and watch the mixer |
 | Does the mixer echo a change back to the device that sent it, and pass it on to other devices unchanged? | Watch the Connection panel while moving things |
 | Meters: the mixer answers a poll about 10 times a second with a list of numbers, probably levels | Play audio into one channel and read `/api/debug` |
@@ -311,7 +330,7 @@ project understands it.
 * `tmremote/server.py`: the web server. Browsers get changes as server-sent
   events and send theirs with a POST.
 * `tmremote/runner.py`: the main loop. Notices when the device was asleep,
-  and stops everything in one piece.
+  reads what is typed in the terminal, and stops everything in one piece.
 * `tmremote/web/`: the page itself, plain HTML, CSS and JavaScript.
 * `tmremote/demo.py`: the simulated mixer.
 * `tools/build_pyz.py`: packs it all into the one file `dist/tmremote.pyz`.
@@ -343,9 +362,19 @@ and its [ios_system](https://github.com/holzschu/ios_system), not yet seen.
   way out, and a watchdog thread does the same if the main loop disappears.
 * **Ctrl-C cancels the command's thread** (source). Python's
   `KeyboardInterrupt` never gets its turn. The bridge asks not to be
-  cancelled (`pthread_setcancelstate`), so that the interrupt arrives the
-  usual way. Untried on the iPad; `tmremote.log` records whether the request
-  was accepted.
+  cancelled (`pthread_setcancelstate`; accepted, seen in the log). The
+  source suggests the interrupt would then arrive the usual way. It did
+  not: Ctrl-C had no effect at all (seen, with 0.1.3), and why is not known.
+  Since 0.1.4 the bridge also has Python write the signal to a pipe
+  (`signal.set_wakeup_fd`) and looks there from its main loop, and the log
+  records which of the two, if either, noticed a Ctrl-C. Untried on the
+  iPad.
+* **A line typed while a command runs goes to that command** when Return is
+  pressed (source). Since 0.1.4 the bridge looks for such lines from its
+  main loop: `q` stops it, and anything else, Return alone included, asks
+  a-Shell to show the page again. No thread waits on the keyboard, because
+  one that did could not be stopped and would take the first line typed to
+  the next command. Untried on the iPad.
 * **The built-in browser opens only when asked from the command's own
   thread** (source). Asked from another thread, as 0.1.0 did, the
   `internalbrowser` command reports success and does nothing. Asked from the
@@ -355,11 +384,13 @@ and its [ios_system](https://github.com/holzschu/ios_system), not yet seen.
   meanwhile (Apple's Technical Note TN2277, "Networking and Multitasking").
   The bridge does not count on being told: the main loop notices the jump in
   the clock, reconnects to the mixer, and tests its own ports from outside,
-  reopening them if nothing answers. Untried on the iPad.
+  reopening them if nothing answers. The reconnection has been seen on the
+  iPad, once; the reopening of ports has not been needed there yet.
 * **An iPad app may not send multicast** without a special entitlement, so
   the usual mDNS question to the whole network goes nowhere there. The
   bridge sends the same question to the mixer's address alone, which is
-  ordinary unicast UDP (checked against Avahi; untried against the mixer).
+  ordinary unicast UDP (checked against Avahi; a real TouchMix-16 answered
+  it at once, seen from the iPad).
   Failing that, it connects to the mixer's ports until one greets like a
   TouchMix. The first version of that search assumed a closed port refuses
   the connection, and gave up on the real mixer, which stays silent (seen).

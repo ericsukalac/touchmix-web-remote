@@ -39,6 +39,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         log.debug('http %s %s', self.address_string(), fmt % args)
 
+    def log_request(self, code='-', size='-'):
+        # A moving fader sends a request for every step. The link sums the changes up for the
+        # log instead (MixerLink._tell_changes); only requests that were turned down are listed.
+        if getattr(self, 'command', None) == 'POST' and urlsplit(getattr(self, 'path', '')).path == '/api/set' \
+                and str(getattr(code, 'value', code)) == '200':
+            return
+        super().log_request(code, size)
+
     # ------------------------------------------------------------ helpers
 
     def _send(self, code, body, ctype='application/json', extra=()):

@@ -1127,13 +1127,239 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(discover.probe('127.0.0.1', port)[0], 'mixer')
 
 
+class TypedTest(unittest.TestCase):
+    """Lines typed in the terminal while the bridge runs: a-Shell hands each one over on Return."""
+
+    def pipe(self):
+        read, write = os.pipe()
+        stream = os.fdopen(read, 'rb', buffering=0)
+        self.addCleanup(stream.close)
+        return runner.Typed(stream), write
+
+    def test_lines_come_whole_and_only_once(self):
+        typed, write = self.pipe()
+        self.addCleanup(os.close, write)
+        self.assertEqual(typed.lines(), [])
+        os.write(write, b'\n')
+        self.assertEqual(typed.lines(), [''])                  # Return alone
+        self.assertEqual(typed.lines(), [])
+        os.write(write, b'q')
+        self.assertEqual(typed.lines(), [])                    # typed, not entered yet
+        os.write(write, b'\nstop\nha')
+        self.assertEqual(typed.lines(), ['q', 'stop'])
+        os.write(write, b'lf\n')
+        self.assertEqual(typed.lines(), ['half'])
+
+    def test_every_kind_of_line_end_counts_once(self):
+        typed, write = self.pipe()
+        self.addCleanup(os.close, write)
+        os.write(write, b'a\r\nb\rc\n')
+        self.assertEqual(typed.lines(), ['a', 'b', 'c'])
+        os.write(write, b'd\r')                                # a line end that arrives in two pieces
+        self.assertEqual(typed.lines(), ['d'])
+        os.write(write, b'\ne\n')
+        self.assertEqual(typed.lines(), ['e'])
+
+    def test_ctrl_c_as_a_character_is_a_line_of_its_own(self):
+        typed, write = self.pipe()
+        self.addCleanup(os.close, write)
+        os.write(write, b'one\nhalf typed\x03')
+        self.assertEqual(typed.lines(), ['one', '\x03'])
+        os.write(write, b'\n')
+        self.assertEqual(typed.lines(), [''])
+
+    def test_input_that_has_ended_or_never_was_gives_no_lines_and_no_error(self):
+        typed, write = self.pipe()
+        os.write(write, b'last\nunfinished')
+        os.close(write)
+        self.assertEqual(typed.lines(), ['last'])
+        self.assertEqual(typed.lines(), [])
+        for nothing in (None, object(), open(os.devnull, 'rb')):
+            if hasattr(nothing, 'close'):
+                self.addCleanup(nothing.close)
+            self.assertEqual(runner.Typed(nothing).lines(), [])
+        closed = open(os.devnull, 'rb')
+        closed.close()
+        self.assertEqual(runner.Typed(closed).lines(), [])
+
+    def test_never_reads_from_something_else_that_took_the_input_s_place(self):
+        # the input closed from outside, and its number handed to a connection opened afterwards
+        read, write = os.pipe()
+        os.close(write)
+        stream = os.fdopen(read, 'rb', buffering=0)
+        typed = runner.Typed(stream)
+        number = stream.fileno()
+        stream.close()
+        ours, theirs = socket.socketpair()
+        self.addCleanup(theirs.close)
+        if ours.fileno() != number:
+            os.dup2(ours.fileno(), number)
+            ours.close()
+            ours = socket.socket(fileno=number)
+        self.addCleanup(ours.close)
+        theirs.sendall(b'q\n')
+        self.assertEqual(typed.lines(), [])
+        self.assertEqual(typed.lines(), [])
+        self.assertEqual(ours.recv(16), b'q\n')                 # still there for its real owner
+
+    def test_a_long_line_without_an_end_is_not_kept_for_ever(self):
+        typed, write = self.pipe()
+        self.addCleanup(os.close, write)
+        os.write(write, b'x' * 5000)
+        self.assertEqual(typed.lines(), [])
+        self.assertLessEqual(len(typed._buf), runner.MAX_TYPED)
+
+
+class StoppingTest(unittest.TestCase):
+    """The ways the main loop is told to stop, with stand-ins for the parts it stops."""
+
+    class Part:
+        def __init__(self, interrupt_first=False):
+            self.stops, self.interrupt_first = 0, interrupt_first
+
+        def stop(self, wait=0):
+            self.stops += 1
+            if self.interrupt_first and self.stops == 1:
+                raise KeyboardInterrupt
+
+        def reconnect(self):
+            pass
+
+        def check(self):
+            return True
+
+    def test_typed_lines_reach_the_caller_on_the_loop_s_own_thread(self):
+        read, write = os.pipe()
+        stream = os.fdopen(read, 'rb', buffering=0)
+        self.addCleanup(stream.close)
+        self.addCleanup(os.close, write)
+        stop, seen = threading.Event(), []
+
+        def on_line(line):
+            seen.append((line, threading.current_thread()))
+            if line == 'q':
+                stop.set()
+
+        link, web = self.Part(), self.Part()
+        loop = threading.Thread(target=lambda: seen.append(runner.run(stop, link, web, typed=stream, on_line=on_line)))
+        loop.start()
+        os.write(write, b'\n')
+        wait_for(lambda: len(seen) == 1, what='the first line')
+        self.assertTrue(loop.is_alive())
+        os.write(write, b'q\n')
+        loop.join(5)
+        self.assertFalse(loop.is_alive())
+        self.assertEqual([item[0] for item in seen[:2]], ['', 'q'])
+        self.assertTrue(all(item[1] is loop for item in seen[:2]))
+        self.assertEqual(seen[2], 'stop')                       # what run() gave back
+        self.assertEqual((link.stops, web.stops), (1, 1))
+
+    def test_ctrl_c_during_the_stop_does_not_leave_it_half_done(self):
+        class InterruptedWait:
+            def wait(self, timeout):
+                raise KeyboardInterrupt
+
+            def set(self):
+                pass
+
+        web, link = self.Part(interrupt_first=True), self.Part()
+        self.assertEqual(runner.run(InterruptedWait(), link, web), 'ctrl-c')
+        self.assertEqual(web.stops, 2)                          # cut short once, then done again in full
+        self.assertEqual(link.stops, 1)
+
+    def test_second_way_to_notice_ctrl_c_is_given_back_when_done(self):
+        if threading.current_thread() is not threading.main_thread():
+            self.skipTest('needs the main thread')
+        before = signal.set_wakeup_fd(-1)
+        signal.set_wakeup_fd(before)
+        ctrl_c = runner.CtrlC()
+        try:
+            self.assertTrue(ctrl_c.works, ctrl_c.problem)
+            self.assertFalse(ctrl_c.pressed())
+            os.write(ctrl_c._write, bytes([signal.SIGINT]))     # what Python's handler does on Ctrl-C
+            self.assertTrue(ctrl_c.pressed())
+            self.assertFalse(ctrl_c.pressed())
+        finally:
+            ctrl_c.close()
+        after = signal.set_wakeup_fd(-1)
+        signal.set_wakeup_fd(after)
+        self.assertEqual(after, before)
+        self.assertFalse(ctrl_c.pressed())
+
+    def test_extras_that_fail_never_keep_the_bridge_from_running(self):
+        # On the iPad none of this can be tried beforehand: whatever goes wrong with the keyboard
+        # or with the second way to notice Ctrl-C, the main loop has to run as before.
+        class BadInput:
+            def fileno(self):
+                raise RuntimeError('no such thing here')
+
+        self.assertEqual(runner.Typed(BadInput()).lines(), [])
+        with mock.patch.object(runner.signal, 'set_wakeup_fd', side_effect=RuntimeError('not here')):
+            ctrl_c = runner.CtrlC()
+        self.assertFalse(ctrl_c.works)
+        self.assertEqual(ctrl_c.problem, 'not here')
+        self.assertFalse(ctrl_c.pressed())
+        ctrl_c.close()
+
+        read, write = os.pipe()
+        stream = os.fdopen(read, 'rb', buffering=0)
+        self.addCleanup(stream.close)
+        self.addCleanup(os.close, write)
+        typed = runner.Typed(stream)
+        os.write(write, b'x\n')
+        with mock.patch.object(runner.select, 'select', side_effect=RuntimeError('broken')):
+            self.assertEqual(typed.lines(), [])
+        self.assertEqual(typed.lines(), [])                     # and it gave up for good
+
+        read, write = os.pipe()
+        stream = os.fdopen(read, 'rb', buffering=0)
+        self.addCleanup(stream.close)
+        self.addCleanup(os.close, write)
+        stop, seen = threading.Event(), []
+
+        def on_line(line):
+            seen.append(line)
+            if line == 'q':
+                stop.set()
+            raise RuntimeError('cannot do that')
+
+        link, web = self.Part(), self.Part()
+        with mock.patch.object(runner, 'CtrlC', side_effect=lambda: ctrl_c), \
+                self.assertLogs('tmremote', level='ERROR') as logs:
+            loop = threading.Thread(target=runner.run, args=(stop, link, web),
+                                    kwargs={'typed': stream, 'on_line': on_line})
+            loop.start()
+            os.write(write, b'\n')
+            wait_for(lambda: seen == [''], what='the first line')
+            time.sleep(0.6)
+            self.assertTrue(loop.is_alive())                    # the failure did not end the loop
+            os.write(write, b'q\n')
+            loop.join(5)
+        self.assertFalse(loop.is_alive())
+        self.assertEqual(seen, ['', 'q'])
+        self.assertIn('could not act on what was typed', ' '.join(logs.output))
+
+    def test_second_way_is_simply_off_where_python_does_not_allow_it(self):
+        made = []
+        thread = threading.Thread(target=lambda: made.append(runner.CtrlC()))
+        thread.start()
+        thread.join(5)
+        self.assertFalse(made[0].works)
+        self.assertIn('main thread', made[0].problem)
+        self.assertFalse(made[0].pressed())
+        made[0].close()
+
+
 class PackagingTest(unittest.TestCase):
 
-    def start(self, command, cwd, env=None):
+    def start(self, command, cwd, env=None, typing=False):
+        """With `typing`, lines can be typed to the program through proc.stdin."""
         full = dict(os.environ, PYTHONPATH=ROOT)
         full.update(env or {})
         proc = subprocess.Popen(command, cwd=cwd, env=full, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True)
+                                stdin=subprocess.PIPE if typing else subprocess.DEVNULL, text=True)
+        if typing:
+            self.addCleanup(proc.stdin.close)
         self.addCleanup(proc.stdout.close)
         self.addCleanup(proc.wait)
         self.addCleanup(proc.terminate)
@@ -1215,6 +1441,9 @@ class PackagingTest(unittest.TestCase):
         out = ''.join(lines)
         self.assertIsNotNone(self.url(lines))
         self.assertEqual(re.findall(r'http://([0-9.]+):', out.split('This controller')[0]), ['127.0.0.1'])
+        self.assertIn('shows the mixer page again', out)
+        self.assertIn('q, then Return', out)
+        self.assertNotIn('Ctrl-C', out)                         # not known to work on an iPad
 
     # a-Shell drops a request to open its browser unless it comes from the thread the command runs on
     OPEN_ON_WHICH_THREAD = (
@@ -1262,6 +1491,118 @@ class PackagingTest(unittest.TestCase):
         wait_for(lambda: 'did not open by itself' in ''.join(lines), what='instructions after the wait')
         self.assertIn('Split View', ''.join(lines))
         self.assertTrue(os.path.exists(os.path.join(folder, 'opened')))
+
+    def opened(self, folder):
+        try:
+            with open(os.path.join(folder, 'opened')) as f:
+                return f.read().split()
+        except OSError:
+            return []
+
+    def test_ipad_mode_return_shows_the_page_again_and_q_stops(self):
+        folder = self.folder()
+        proc, lines = self.start([sys.executable, '-c', self.OPEN_ON_WHICH_THREAD % '8.0'], folder,
+                                 self.fake_browser(folder, loads_the_page=True), typing=True)
+        wait_for(lambda: 'the page is open' in ''.join(lines), what='page seen by the server')
+        url = 'http://127.0.0.1:%d/' % self.url(lines)
+        self.assertEqual(self.opened(folder), [url])
+
+        proc.stdin.write('\n')                                  # Return, in the terminal
+        proc.stdin.flush()
+        wait_for(lambda: self.opened(folder) == [url, url], what='the page asked for again')
+        wait_for(lambda: ''.join(lines).count('the page is open') == 2, what='page fetched again')
+        self.assertIsNone(proc.poll())
+
+        proc.stdin.write('Q\n')
+        proc.stdin.flush()
+        wait_for(lambda: proc.poll() is not None, what='exit after q')
+        self.assertEqual(proc.returncode, 0)
+        out = ''.join(lines)
+        self.assertEqual(out.count('OPENED-ON-MAIN'), 2)
+        self.assertNotIn('OPENED-ON-OTHER', out)
+        self.assertNotIn('Traceback', out)
+        self.assertNotIn('Split View', out)
+        self.assertTrue(out.rstrip().endswith('Stopped.'), out[-200:])
+        with open(os.path.join(folder, 'tmremote.log')) as f:
+            log_text = f.read()
+        self.assertIn('bridge stopped', log_text)
+        self.assertIn('ended by: stop', log_text)
+
+    # Python's handler is called, as a-Shell does on Ctrl-C, and no KeyboardInterrupt comes of it
+    NO_KEYBOARD_INTERRUPT = (
+        'import signal, sys\n'
+        'from tmremote import __main__ as m\n'
+        'signal.signal(signal.SIGINT, lambda number, frame: None)\n'
+        'sys.exit(m.main(["--demo", "--ipad", "--http-port", "0"]))\n')
+
+    def test_ctrl_c_stops_cleanly_also_when_no_keyboard_interrupt_comes(self):
+        folder = self.folder()
+        proc, lines = self.start([sys.executable, '-c', self.NO_KEYBOARD_INTERRUPT], folder)
+        wait_for(lambda: 'Split View' in ''.join(lines), what='started')
+        proc.send_signal(signal.SIGINT)
+        wait_for(lambda: proc.poll() is not None, what='exit after Ctrl-C')
+        self.assertEqual(proc.returncode, 0)
+        out = ''.join(lines)
+        self.assertNotIn('Traceback', out)
+        self.assertTrue(out.rstrip().endswith('Stopped.'), out[-200:])
+        with open(os.path.join(folder, 'tmremote.log')) as f:
+            log_text = f.read()
+        self.assertIn('noticed the second way', log_text)
+        self.assertIn('second way to notice Ctrl-C: ready', log_text)
+        self.assertIn('bridge stopped', log_text)
+        self.assertIn('ended by: ctrl-c', log_text)
+
+    def test_log_sums_changes_up_instead_of_listing_every_request(self):
+        folder = self.folder()
+        proc, lines = self.start([sys.executable, '-m', 'tmremote', '--demo', '--ipad', '--http-port', '0'], folder)
+        wait_for(lambda: 'Split View' in ''.join(lines), what='started')
+        port = self.url(lines)
+
+        def get(path):
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+            try:
+                conn.request('GET', path)
+                return conn.getresponse().read()
+            finally:
+                conn.close()
+
+        def post(changes):
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+            try:
+                conn.request('POST', '/api/set', json.dumps({'cid': 't', 'changes': changes}),
+                             {'Content-Type': 'application/json'})
+                response = conn.getresponse()
+                response.read()
+                return response.status
+            finally:
+                conn.close()
+
+        wait_for(lambda: json.loads(get('/api/debug').decode()).get('status', {}).get('state') == 'online',
+                 what='link online')
+        fader = None
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+        try:
+            conn.request('GET', '/api/events')
+            stream = conn.getresponse()
+            while fader is None:
+                line = stream.fp.readline().decode('utf-8')
+                if line.startswith('data:') and '"channels"' in line:
+                    layout = json.loads(line[5:])['layout']
+                    fader = [c for c in layout['channels'] if c['key'] == 'in3'][0]['strip']['f']
+        finally:
+            conn.close()
+        for step in range(40):
+            self.assertEqual(post([[fader, 0.25 + step / 100.0]]), 200)
+        self.assertEqual(post([['x', 1]]), 400)
+        proc.send_signal(signal.SIGINT)
+        wait_for(lambda: proc.poll() is not None, what='exit')
+        with open(os.path.join(folder, 'tmremote.log')) as f:
+            log_text = f.read()
+        told = re.findall(r'from the page: (\d+) changes? to 1 control, ending at %d=([0-9.]+)' % fader, log_text)
+        self.assertEqual(sum(int(count) for count, _ in told), 40, log_text[-1500:])
+        self.assertEqual(told[-1][1], '0.64')
+        self.assertEqual(log_text.count('POST /api/set'), 1)    # only the one that was turned down
+        self.assertIn('"POST /api/set HTTP/1.1" 400', log_text)
 
     def test_a_second_run_keeps_the_log_of_the_one_before(self):
         folder = self.folder()

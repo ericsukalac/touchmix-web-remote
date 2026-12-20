@@ -31,6 +31,8 @@ RETRY_DELAY = 2.0
 SCAN_PAUSE = 30.0          # after a port scan that found nothing, wait this long before the next,
 SCAN_PAUSE_MAX = 300.0     # twice as long each time, up to this
 NOTE_AGAIN = 600.0         # the same finding about the search is logged again after this long
+CHANGES_EVERY = 2.0        # the log sums up what was changed this often, while anything changes
+CHANGES_SHOWN = 8          # controls named in one such line
 
 
 def safe_client_name(name):
@@ -94,6 +96,7 @@ class MixerLink:
         self._next_scan = 0.0
         self._scan_pause = SCAN_PAUSE
         self._noted = {}             # what the search has reported -> when
+        self._changes = self._no_changes()      # for the log: who changed what since it was last told
         self.scan_range = discover.SCAN_RANGE
 
     # ------------------------------------------------------------ thread
@@ -167,10 +170,50 @@ class MixerLink:
                 self.layout.values[pid] = value
                 self._pending[pid] = value
                 applied[str(pid)] = value
+                self._count('page', pid, value)
             if applied:
                 self._publish('set', {'v': applied, 'src': source})
                 self._wake.set()
         return 'ok'
+
+    # ------------------------------------------------------------ what changed, for the log
+
+    @staticmethod
+    def _no_changes():
+        return {'page': collections.OrderedDict(), 'mixer': collections.OrderedDict()}
+
+    def _count(self, side, pid, value):
+        """Note one change made by `side`. Call with the lock held."""
+        entry = self._changes[side].setdefault(pid, [0, value])
+        entry[0] += 1
+        entry[1] = value
+
+    def _tell_changes(self):
+        """One log line for each side that changed something since the last
+        call: how many changes, to which controls, and where each ended.
+
+        A line for every step of a moving fader would bury the rest of the
+        log. Controls are given by their number in the mixer's settings and
+        values on the mixer's own scale of 0 to 1, so that a line can be
+        held against a settings file saved with --dump-config."""
+        with self.lock:
+            if not (self._changes['page'] or self._changes['mixer']):
+                return
+            changes, self._changes = self._changes, self._no_changes()
+        try:
+            for side in ('page', 'mixer'):
+                controls = changes[side]
+                if not controls:
+                    continue
+                total = sum(count for count, _ in controls.values())
+                shown = ', '.join('%d=%g' % (pid, value)
+                                  for pid, (_, value) in list(controls.items())[:CHANGES_SHOWN])
+                more = len(controls) - CHANGES_SHOWN
+                log.debug('from the %s: %d change%s to %d control%s, ending at %s%s', side,
+                          total, '' if total == 1 else 's', len(controls), '' if len(controls) == 1 else 's',
+                          shown, ' and %d more' % more if more > 0 else '')
+        except Exception:                   # this is for the log only: never let it end a session
+            log.debug('could not sum up the changes', exc_info=True)
 
     def reconnect(self):
         """Drop the session; the run loop connects again and reloads everything."""
@@ -391,16 +434,21 @@ class MixerLink:
             except OSError:
                 pass
             writer.join(2.0)
+            self._tell_changes()
 
     def _writer(self, sock, closed):
         """Sends polls and queued parameter changes. Changes to the same
         control are merged, and each message stays small (see MAX_ENTRIES)."""
         seq, next_poll, last_set = 1, 0.0, 0.0
+        next_told = time.monotonic() + CHANGES_EVERY
         try:
             while not closed.is_set():
                 self._wake.wait(0.02)
                 self._wake.clear()
                 now = time.monotonic()
+                if now >= next_told:
+                    self._tell_changes()
+                    next_told = now + CHANGES_EVERY
                 if now - last_set >= SET_INTERVAL:
                     with self.lock:
                         batch = []
@@ -456,6 +504,7 @@ class MixerLink:
                     continue
                 self.layout.values[pid] = value
                 changed[str(pid)] = value
+                self._count('mixer', pid, value)
             if changed:
                 self._publish('set', {'v': changed, 'src': None})
 

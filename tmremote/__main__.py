@@ -18,6 +18,10 @@ MIXER_AP_ADDRESS = '192.168.1.1'      # the mixer's own address when it runs its
 HTTP_PORT = 8080
 PAGE_WAIT = 8.0                       # how long the built-in browser gets to fetch the page
 LOG_NAME = 'tmremote.log'
+STOP_WORDS = ('q', 'quit', 'stop', 'exit')    # typed in the terminal with --ipad; anything else shows the page
+KEYS_HELP = ('Typed here, in a-Shell:\n'
+             '    Return           shows the mixer page again\n'
+             '    q, then Return   stops')
 
 
 def say(*args, **kwargs):
@@ -220,7 +224,15 @@ def serve(args, stop):
     url = 'http://127.0.0.1:%d/' % web.port
     help_text = ('The mixer page did not open by itself. Open %s in Safari, with this app\n'
                  'kept visible beside it (Split View): iOS freezes it when it is hidden.' % url)
-    waiting = {'since': None}
+    waiting = {'since': None, 'hits': 0}
+
+    def show_page():
+        # On this thread, the one the command runs on, and with the server already answering.
+        waiting['hits'] = web.page_hits
+        if open_in_app(url):
+            waiting['since'] = time.monotonic()
+        else:
+            say(help_text)
 
     def on_start():
         link.start()
@@ -233,25 +245,33 @@ def serve(args, stop):
         if not args.ipad:
             say('Press Ctrl-C to stop.')
             return
-        say('To stop, close this app (swipe it away in the app switcher).')
-        # On this thread, the one the command runs on, and with the server already answering.
-        if open_in_app(url):
-            waiting['since'] = time.monotonic()
+        say(KEYS_HELP)
+        show_page()
+
+    def on_line(line):
+        if line.strip().lower() in STOP_WORDS or line == '\x03':
+            log.debug('asked to stop from the keyboard (%r)', line)
+            stop.set()
         else:
-            say(help_text)
+            log.debug('asked for the page from the keyboard (%r)', line[:20])
+            say('Showing the mixer page. Return shows it again; q, then Return stops.')
+            show_page()
 
     def on_tick():
         # The command can report success without a page coming up, so go by what the server sees.
         if waiting['since'] is None:
             return
-        if web.page_hits:
+        if web.page_hits > waiting['hits']:
             log.info('the page is open')
             waiting['since'] = None
         elif time.monotonic() - waiting['since'] > PAGE_WAIT:
             say(help_text)
             waiting['since'] = None
 
-    runner.run(stop, link, web, demo, on_start, on_tick)
+    why = runner.run(stop, link, web, demo, on_start, on_tick,
+                     typed=sys.stdin if args.ipad else None, on_line=on_line)
+    log.debug('ended by: %s', why)
+    say('Stopped.')
     return 0
 
 
