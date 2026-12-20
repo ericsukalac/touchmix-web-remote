@@ -3,9 +3,11 @@
 This puts the whole remote on the iPad: no computer, no extra box. Open this
 page on the iPad itself, so the commands can be copied and pasted.
 
-> Nobody has tried this on a real iPad yet. It was built and tested on a
-> desktop computer only. If a step does not behave as described, that is
-> useful to know: see [When it does not work](#when-it-does-not-work).
+> **How far this has been tried:** steps 1 to 3 work on a real iPad (version
+> 0.1.2, December 2026). Step 4, with the real mixer, has not been tried by
+> anyone yet, and neither have a few things marked "untried" below. If a step
+> does not behave as described, that is useful to know: see
+> [When it does not work](#when-it-does-not-work).
 
 ## What you need
 
@@ -52,13 +54,15 @@ Try it out. Nothing here reaches a real mixer.
   that monitor mix. Tap **Main** to go back.
 * Tap a channel's name for its EQ, compressor and the rest.
 
-If that all works, the iPad side is fine.
+If that all works, the iPad side is fine. This step has been run on a real
+iPad.
 
 **To stop it,** close a-Shell: swipe up from the bottom edge to see the open
 apps and flick a-Shell away. That is also the way to start over whenever
 something looks stuck. Avoid Ctrl-C in a-Shell: it can leave Python
 half-running, and the next start then fails with "Fatal Python error" until
-a-Shell has been closed like this.
+a-Shell has been closed like this. (That error has been seen on a real iPad.
+Newer versions are built to cope with Ctrl-C, but that is untried.)
 
 If the mixer page does not appear and a-Shell instead prints an address like
 `http://127.0.0.1:8080/`, open Safari next to a-Shell in Split View and type
@@ -112,14 +116,16 @@ python3 tmremote.pyz --ipad --host 192.168.0.50
 
 * **Keep a-Shell on screen.** When the iPad locks or another app comes to
   the front, iOS freezes a-Shell and the remote stops until you come back.
-  It reconnects and catches up with the mixer by itself.
+  It is built to reconnect and catch up with the mixer by itself (untried on
+  a real iPad). If it stays stuck, close a-Shell and start it again.
 * Set **Auto-Lock to Never** for the gig: Settings → Display & Brightness →
   Auto-Lock.
 * The mixer's own screen keeps working throughout, whatever the iPad does.
 
 ## Starting it with one tap
 
-Typing the command each time gets old. The Shortcuts app can do it:
+Typing the command each time gets old. The Shortcuts app can do it. These
+steps follow a-Shell's documentation and are untried:
 
 1. Open **Shortcuts**, tap **+** for a new shortcut.
 2. Add the action **Execute Command** (search for "a-Shell").
@@ -155,8 +161,8 @@ Common cases:
 | What you see | What it means |
 |--------------|---------------|
 | `python3: can't open file` | The download in step 2 did not happen in this folder. Run step 2 again, then the command. |
-| `Fatal Python error` … `failed to read thread state` | An earlier run is still half-alive inside a-Shell, typically after Ctrl-C. Close a-Shell completely (swipe it away), open it again and run the command once. |
-| Text appears but no mixer page | Version 0.1.0 did this. Download again (step 2). If it still happens, a-Shell prints an address after a few seconds: follow what it says there, and send the log. |
+| `Fatal Python error` … `failed to read thread state` | An earlier run is still half-alive inside a-Shell, for example after Ctrl-C. Close a-Shell completely (swipe it away), open it again and run the command once. |
+| Text appears but no mixer page | An old version: 0.1.0 could not open the page. Download again (step 2). If it still happens, a-Shell prints an address after a few seconds: follow what it says there, and send the log. |
 | The page opens but never connects, even with `--demo`, and a-Shell keeps printing `mixer link failed` | Versions before 0.1.2 did this on the iPad. Close a-Shell, open it again, download again (step 2) and check that `python3 tmremote.pyz --version` prints 0.1.2 or newer. |
 | "nothing answers at 192.168.1.1" | The iPad is not on the mixer's Wi-Fi, or a-Shell was not allowed onto the local network (step 4.3). |
 | "no TouchMix found at 192.168.1.1" | Something is at that address, but not the mixer: typically a home router. The mixer has joined that network and has another address; use `--host` as above. |

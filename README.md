@@ -5,11 +5,14 @@ in a web browser, for when the official iPad app no longer runs on your iPad.
 
 ![The main mix on an iPad-sized screen](docs/screenshots/main-mix.png)
 
-> **Status: not yet run against a real mixer, nor on a real iPad.** Everything
-> here works against the built-in simulator on a desktop, and the simulator
-> was written from the same notes as the rest, so that proves little about the
-> real thing. Treat the first run as a test: amplifiers off, and compare with
-> the mixer's own screen. Reports of what happens are very welcome.
+> **Status: runs on a real iPad with the pretend mixer; not yet run against
+> a real mixer.** Version 0.1.2 has been run inside a-Shell on an iPad
+> (December 2026): the page opens and connects to the built-in simulator. The
+> simulator was written from the same notes as the rest, so that proves
+> little about the real thing. Treat the first run with a mixer as a test:
+> amplifiers off, and compare with the mixer's own screen. Reports of what
+> happens are very welcome. Details:
+> [What is not known yet](#what-is-not-known-yet).
 
 **Credit where it is due:** the mixer's control protocol was reverse-engineered
 by the [Touchmix-Revive](https://github.com/PupaboiFuccmin/Touchmix-Revive)
@@ -53,7 +56,8 @@ step, what to expect, and what to do when it does not work.
 
 ### On a computer
 
-Needs Python 3.8 or newer and nothing else.
+Needs Python 3.8 or newer and nothing else. (The tests are run on 3.8 to
+3.14.)
 
 ```sh
 git clone https://github.com/ericsukalac/touchmix-web-remote
@@ -141,20 +145,25 @@ terminal app for iPad that includes Python. The bridge runs inside it and
 shows the page in a-Shell's own built-in browser, so the iPad and the mixer
 are all that is needed. Step by step: **[docs/ipad.md](docs/ipad.md)**.
 
+Tried on a real iPad so far: the demo, which opens and works. The list below
+is how it is built to behave; not all of it has been seen there yet.
+
 What to expect:
 
 * **a-Shell has to stay on screen.** iOS freezes an app that is in the
   background or behind the lock screen, and the mixer connection goes with
-  it. Coming back, the bridge reconnects and reloads everything from the
-  mixer by itself. Set Auto-Lock to Never while mixing (Settings → Display &
-  Brightness).
+  it. Coming back, the bridge is built to reconnect and reload everything
+  from the mixer by itself. Set Auto-Lock to Never while mixing (Settings →
+  Display & Brightness).
 * **Finding the mixer takes a moment longer.** An iPad app is not allowed to
   ask the network where the mixer's control port is, so the bridge tries the
   ports the mixer is known to use and, failing that, knocks on the range it
   picks them from (a few seconds).
 * **Stop it by closing a-Shell,** not with Ctrl-C. In a-Shell a command is
-  a thread inside the app, and an interrupted Python can keep the next one
-  from starting until the app has been closed.
+  a thread inside the app, and a Python that was cut short keeps the next
+  one from starting until the app has been closed (seen on the iPad, as
+  "Fatal Python error … failed to read thread state"). Since 0.1.1 the
+  bridge is built to survive Ctrl-C; whether it does on the iPad is untried.
 * This depends on a-Shell staying in the App Store. If it ever goes away,
   the same file runs unchanged on a Raspberry Pi or a laptop.
 
@@ -242,13 +251,27 @@ text is in the page's Connection panel.
 
 ## What is not known yet
 
-QSC publishes nothing about the protocol. Open points, roughly in order of
-how much they matter:
+QSC publishes nothing about the protocol, and this project has had little
+time on real hardware.
+
+Known so far:
+
+* **On a real iPad, the demo works.** Version 0.1.2, inside a-Shell, December
+  2026: the page opens by itself in a-Shell's browser and connects to the
+  simulated mixer. Versions 0.1.0 and 0.1.1 could not connect there; the
+  [release notes](https://github.com/ericsukalac/touchmix-web-remote/releases)
+  and [Inside a-Shell](#inside-a-shell) say why.
+* **The tests pass on Python 3.8 to 3.14,** on Linux, against the simulator.
+
+Open points, roughly in order of how much they matter:
 
 | Question | How to settle it |
 |----------|------------------|
 | Does any of this work on the real mixer, on its current firmware? | The first run above |
-| Does it work inside a-Shell on the iPad: the built-in browser, touch, coming back from the background? | The demo step of the [iPad guide](docs/ipad.md) |
+| On the iPad, does the bridge find the mixer from inside a-Shell? That needs the iPad's local-network permission and the search for the mixer's port | Step 4 of the [iPad guide](docs/ipad.md) |
+| On the iPad, does it pick up again after a-Shell was in the background or the iPad was locked? | During the demo, switch to another app for a minute, come back and move a fader |
+| On the iPad, does Ctrl-C now stop it so that it can be started again without closing a-Shell? | Try it during the demo; `tmremote.log` shows what happened |
+| On the iPad, does starting it from a Shortcut work as the guide describes? | The steps in the [iPad guide](docs/ipad.md#starting-it-with-one-tap) |
 | Does the mixer's control port move around? It has been seen on 42217 and 54596 | Note the port in the Connection panel over a few power cycles |
 | Which of "Filter in" and "Band on" is the low-cut button on the mixer's screen? | Toggle each and watch the mixer |
 | Does the mixer echo a change back to the device that sent it, and pass it on to other devices unchanged? | Watch the Connection panel while moving things |
@@ -287,6 +310,44 @@ ships, and it is the one the iPad uses whatever is installed on your computer.
 (Version 0.1.1 passed on 3.14 and could not connect on 3.13.) With
 [uv](https://docs.astral.sh/uv/):
 `uv run --no-project --python 3.13 python -m unittest discover -s tests`
+
+### Inside a-Shell
+
+What running there turned out to need. "Seen" means on a real iPad; "source"
+means read in the source of [a-Shell](https://github.com/holzschu/a-shell)
+and its [ios_system](https://github.com/holzschu/ios_system), not yet seen.
+
+* **Python there is 3.13** (seen), whatever your computer has. Versions 0.1.0
+  and 0.1.1 had a class built on `threading.Thread` with a method named
+  `_handle`, a name Python 3.13 uses for itself inside that class; every
+  session with the mixer ended in a `TypeError` (seen, with 0.1.1). No class
+  here builds on `Thread` any more, and a test keeps it that way.
+* **A command is a thread inside the app, not a process** (source). When one
+  is cut short, Python stays initialised and its other threads keep running.
+  The next `python3` then stops with `Fatal Python error:
+  pyinit_core_reconfigure: failed to read thread state` (seen, with 0.1.0)
+  until the app is closed. So `runner.py` stops and joins every thread on the
+  way out, and a watchdog thread does the same if the main loop disappears.
+* **Ctrl-C cancels the command's thread** (source). Python's
+  `KeyboardInterrupt` never gets its turn. The bridge asks not to be
+  cancelled (`pthread_setcancelstate`), so that the interrupt arrives the
+  usual way. Untried on the iPad; `tmremote.log` records whether the request
+  was accepted.
+* **The built-in browser opens only when asked from the command's own
+  thread** (source). Asked from another thread, as 0.1.0 did, the
+  `internalbrowser` command reports success and does nothing. Asked from the
+  main thread, the page opens (seen). The bridge also checks that the page
+  was actually requested, and prints what to do if it was not.
+* **iOS freezes the app in the background** and may reclaim its sockets
+  meanwhile (Apple's Technical Note TN2277, "Networking and Multitasking").
+  The bridge does not count on being told: the main loop notices the jump in
+  the clock, reconnects to the mixer, and tests its own ports from outside,
+  reopening them if nothing answers. Untried on the iPad.
+* **An iPad app may not send multicast** without a special entitlement, so
+  the bridge cannot ask for the mixer's mDNS announcement there. With
+  `--ipad` it tries the ports the mixer is known to use, then connects to
+  each port in the range it picks them from and waits for the mixer's
+  greeting. Tried against the simulator only.
 
 ## Credit
 
