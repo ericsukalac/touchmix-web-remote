@@ -62,9 +62,16 @@ iPad.
 
 ### Getting back to the mixer page, and stopping
 
-The mixer page covers a-Shell's command line. If you find yourself back at
-the command line while the remote is still running, these work there (new in
-version 0.1.4, and untried on a real iPad):
+a-Shell shows the mixer page under a bar of its own, titled "a-Shell
+navigator" (seen on a real iPad). At the left of that bar are an arrow and a
+button with a small terminal screen on it. Either one takes you to a-Shell's
+command line; the remote keeps running meanwhile. The two buttons at the
+right reload the page and go forward again. (What the buttons do is taken
+from a-Shell's own files.)
+
+At the command line that bar is gone, and nothing on the screen leads back
+to the page. These work there (new in version 0.1.4, and untried on a real
+iPad):
 
 * **Press Return,** and the mixer page comes back.
 * **Type `q` and press Return** to stop the remote. a-Shell prints

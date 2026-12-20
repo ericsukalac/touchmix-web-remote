@@ -369,6 +369,12 @@ and its [ios_system](https://github.com/holzschu/ios_system), not yet seen.
   (`signal.set_wakeup_fd`) and looks there from its main loop, and the log
   records which of the two, if either, noticed a Ctrl-C. Untried on the
   iPad.
+* **The page sits under a-Shell's own bar,** titled "a-Shell navigator"
+  (seen). Its back arrow and its terminal button lead to the command line,
+  and the command keeps running. From the command line the only ways back
+  to the page are a globe button in the keyboard's toolbar, there once the
+  browser has been used, and running `internalbrowser` again (source). The
+  first report from the iPad was that there was no way back.
 * **A line typed while a command runs goes to that command** when Return is
   pressed (source). Since 0.1.4 the bridge looks for such lines from its
   main loop: `q` stops it, and anything else, Return alone included, asks
