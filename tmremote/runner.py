@@ -54,11 +54,12 @@ def keep_main_thread():
         return False
 
 
-class Lifeline(threading.Thread):
-    """Calls `on_orphaned` once if beat() stops being called."""
+class Lifeline:
+    """Calls `on_orphaned` once, from a thread of its own, if beat() stops
+    being called."""
 
     def __init__(self, on_orphaned, patience=ORPHANED_AFTER, interval=0.5):
-        super().__init__(name='lifeline', daemon=True)
+        self._thread = threading.Thread(target=self._watch, name='lifeline', daemon=True)
         self.on_orphaned = on_orphaned
         self.interval = interval
         self.limit = max(2, int(round(patience / interval)))
@@ -72,7 +73,17 @@ class Lifeline(threading.Thread):
         """The main loop is ending in the normal way."""
         self._released.set()
 
-    def run(self):
+    def start(self):
+        self._thread.start()
+
+    def is_alive(self):
+        return self._thread.is_alive()
+
+    def join(self, timeout=None):
+        if threading.current_thread() is not self._thread:
+            self._thread.join(timeout)
+
+    def _watch(self):
         seen, misses = self._beats, 0
         while not self._released.wait(self.interval):
             if self._beats != seen:
@@ -140,5 +151,5 @@ def run(stop, link, web, demo=None, on_start=None, on_tick=None):
     finally:
         life.release()
         shutdown()
-        if life.is_alive() and threading.current_thread() is not life:
+        if life.is_alive():
             life.join(2.0)

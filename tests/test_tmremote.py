@@ -623,6 +623,24 @@ class WebUITest(unittest.TestCase):
         self.assertEqual(self.get(dead_port), 200)
 
 
+class ThreadingTest(unittest.TestCase):
+
+    def test_no_class_builds_on_the_thread_class(self):
+        # threading.Thread has private attributes that differ per Python version (_stop up to 3.12,
+        # _handle in 3.13). A subclass using such a name works on one version and fails on the next,
+        # which is what stopped 0.1.1 on the iPad. Own a thread instead of being one.
+        import inspect
+        import pkgutil
+        import tmremote
+        found = []
+        for info in pkgutil.iter_modules(tmremote.__path__):
+            module = __import__('tmremote.' + info.name, fromlist=['x'])
+            for name, cls in inspect.getmembers(module, inspect.isclass):
+                if cls.__module__ == module.__name__ and issubclass(cls, threading.Thread):
+                    found.append('%s.%s' % (info.name, name))
+        self.assertEqual(found, [])
+
+
 class RunnerTest(unittest.TestCase):
     """Stopping in one piece, also when the main loop is taken away, as a-Shell does on Ctrl-C."""
 

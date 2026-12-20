@@ -282,6 +282,12 @@ project understands it.
 
 Tests: `python3 -m unittest discover -s tests`
 
+Run them on Python 3.13 as well before a release: that is the version a-Shell
+ships, and it is the one the iPad uses whatever is installed on your computer.
+(Version 0.1.1 passed on 3.14 and could not connect on 3.13.) With
+[uv](https://docs.astral.sh/uv/):
+`uv run --no-project --python 3.13 python -m unittest discover -s tests`
+
 ## Credit
 
 The reverse engineering is the work of

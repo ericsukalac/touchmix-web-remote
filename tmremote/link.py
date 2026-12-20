@@ -58,12 +58,18 @@ class Subscriber:
             return False
 
 
-class MixerLink(threading.Thread):
+class MixerLink:
+    """The session with the mixer, on a thread of its own.
+
+    Deliberately not a subclass of threading.Thread: that class keeps private
+    attributes whose names change between Python versions (`_stop` up to
+    3.12, `_handle` in 3.13), and a subclass that happens to use one of them
+    breaks on exactly those versions."""
 
     def __init__(self, host=None, port=None, client_name=None, dump_config=None, fallback_host=None):
         """host: the mixer's address, if known. fallback_host: where to look
         when no address was given and discovery finds nothing."""
-        super().__init__(name='mixer-link', daemon=True)
+        self._thread = threading.Thread(target=self.run, name='mixer-link', daemon=True)
         self.host, self.port, self.fallback_host = host, port, fallback_host
         self.client_name = client_name or default_client_name()
         self.dump_config = dump_config
@@ -87,6 +93,17 @@ class MixerLink(threading.Thread):
         self._next_scan = 0.0
         self._scan_pause = SCAN_PAUSE
         self.scan_range = discover.SCAN_RANGE
+
+    # ------------------------------------------------------------ thread
+
+    def start(self):
+        self._thread.start()
+
+    def is_alive(self):
+        return self._thread.is_alive()
+
+    def join(self, timeout=None):
+        self._thread.join(timeout)
 
     # ------------------------------------------------------------ browsers
 
@@ -165,7 +182,7 @@ class MixerLink(threading.Thread):
         self._stop.set()
         self._kick.set()
         self._close_socket()
-        if wait and self.is_alive() and threading.current_thread() is not self:
+        if wait and self.is_alive() and threading.current_thread() is not self._thread:
             self.join(wait)
 
     def close_subscribers(self):
