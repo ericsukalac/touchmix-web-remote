@@ -4,11 +4,11 @@ This puts the whole remote on the iPad: no computer, no extra box. Open this
 page on the iPad itself, so the commands can be copied and pasted.
 
 > **How far this has been tried:** steps 1 to 3 work on a real iPad
-> (December 2026). Step 4, with the real mixer, has been tried once, with
-> version 0.1.2, which could not find the mixer; version 0.1.3 looks for it
-> differently. Nobody has got through step 4 yet, and a few other things
-> below are marked "untried". If a step does not behave as described, that
-> is useful to know: see [When it does not work](#when-it-does-not-work).
+> (December 2026). Step 4: with version 0.1.3, one real TouchMix-16 was found
+> at once, its settings loaded, and the faders track the mixer. The other
+> controls have not been compared with the mixer one by one yet, and a few
+> things below are marked "untried". If a step does not behave as described,
+> that is useful to know: see [When it does not work](#when-it-does-not-work).
 
 ## What you need
 
@@ -72,8 +72,8 @@ that address there. a-Shell must stay visible, or iOS stops it.
 ## 4. With the real mixer
 
 **The first time, turn the amplifiers off or unplug the mixer's outputs.**
-This has never controlled a real mixer, and a mistake in it could set a
-level nobody intended.
+This has only just started to be used with a real mixer, and a mistake in it
+could set a level nobody intended.
 
 1. Connect the iPad to the same Wi-Fi the official app used: in most setups
    that is the mixer's own Wi-Fi network (Settings → Wi-Fi on the iPad).

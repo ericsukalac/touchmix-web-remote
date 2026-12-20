@@ -5,14 +5,13 @@ in a web browser, for when the official iPad app no longer runs on your iPad.
 
 ![The main mix on an iPad-sized screen](docs/screenshots/main-mix.png)
 
-> **Status: runs on a real iPad with the pretend mixer; has not yet
-> connected to a real mixer.** Inside a-Shell on an iPad (December 2026) the
-> page opens and connects to the built-in simulator. The one try with a real
-> TouchMix-16 so far, with version 0.1.2, did not find the mixer on the
-> network; 0.1.3 looks for it differently. The simulator was written from the
-> same notes as the rest, so it proves little about the real thing. Treat the
-> first run with a mixer as a test: amplifiers off, and compare with the
-> mixer's own screen. Reports of what happens are very welcome. Details:
+> **Status: connects to a real TouchMix-16 from an iPad; the controls have
+> not been checked one by one yet.** With version 0.1.3 inside a-Shell
+> (December 2026), the bridge found the mixer at once, loaded its settings,
+> and the faders track the mixer. That is one mixer and a first look: mutes,
+> sends, EQ, dynamics and the rest are still to be compared with the mixer's
+> own screen. Until they have been, treat a first run as a test, with the
+> amplifiers off. Reports of what happens are very welcome. Details:
 > [What is not known yet](#what-is-not-known-yet).
 
 **Credit where it is due:** the mixer's control protocol was reverse-engineered
@@ -271,14 +270,18 @@ Known so far:
   the bridge tried gave no answer at all, and 0.1.2 took that to mean nothing
   was there. Since 0.1.3 the bridge asks the mixer for its port, and
   otherwise searches all of its ports whether they answer or not.
+* **It connects to a real TouchMix-16.** Version 0.1.3 on the iPad, the mixer
+  on a home network and its address given with `--host`: the bridge found
+  the mixer at once, loaded its settings, and the faders track the mixer
+  (first report, December 2026). Nothing more than that has been checked.
 * **The tests pass on Python 3.8 to 3.14,** on Linux, against the simulator.
 
 Open points, roughly in order of how much they matter:
 
 | Question | How to settle it |
 |----------|------------------|
-| Does any of this work on the real mixer, on its current firmware? | The first run above |
-| Does the mixer tell its port when asked directly, and if not, how long does the search of its ports take? | `python3 tmremote.pyz --ipad --discover --host <mixer's address>` prints each step; so does `tmremote.log` |
+| Which controls match the real mixer? Faders are reported to track; mutes, pans, sends, EQ, dynamics, groups and the output settings have not been compared | Go through them against the mixer's own screen, in both directions, and note what differs. A file from `--dump-config` shows what the mixer calls each control |
+| Did the mixer tell its port when asked directly, or did the search of its ports find it? The first connection was immediate, which suggests the former | `tmremote.log` says; so does `python3 tmremote.pyz --ipad --discover --host <mixer's address>` |
 | On the iPad, does it pick up again after a-Shell was in the background or the iPad was locked? | During the demo, switch to another app for a minute, come back and move a fader |
 | On the iPad, does Ctrl-C now stop it so that it can be started again without closing a-Shell? | Try it during the demo; `tmremote.log` shows what happened |
 | On the iPad, does starting it from a Shortcut work as the guide describes? | The steps in the [iPad guide](docs/ipad.md#starting-it-with-one-tap) |
