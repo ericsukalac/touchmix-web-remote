@@ -10,6 +10,7 @@ import re
 import signal
 import socket
 import struct
+import struct
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,109 @@ def wait_for(condition, timeout=8.0, what='condition'):
 
 def online(link):
     return link.status['state'] == 'online' and link.status['access'] != 'unknown'
+
+
+def dns_name(labels):
+    return b''.join(bytes([len(raw)]) + raw for raw in (label.encode('utf-8') for label in labels)) + b'\0'
+
+
+def dns_record(labels, rtype, rdata):
+    return dns_name(labels) + struct.pack('>HHIH', rtype, 1, 120, len(rdata)) + rdata
+
+
+class FakeResponder:
+    """The mDNS responder of a device, as far as a question sent straight to it goes.
+
+    style 'full' answers the service question with everything at once, as responders usually do;
+    'bare' only names the service and has to be asked for the port; 'mute' says nothing."""
+    SERVICE = ('_ds2inet', '_tcp', 'local')
+
+    def __init__(self, port, style='full', instance='Band TouchMix'):
+        self.mixer_port, self.style = port, style
+        self.instance = (instance,) + self.SERVICE
+        self.questions = []
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(('127.0.0.1', 0))
+        self.port = self.sock.getsockname()[1]
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.sock.close()
+        self.thread.join(2)
+
+    def records(self, labels, rtype):
+        host = ('mixer', 'local')
+        ptr = dns_record(self.SERVICE, 12, dns_name(self.instance))
+        srv = dns_record(self.instance, 33, struct.pack('>HHH', 0, 0, self.mixer_port) + dns_name(host))
+        text = b''.join(bytes([len(item)]) + item for item in (b'ProtocolVersion=1', b'DeviceType=MicroX16'))
+        txt = dns_record(self.instance, 16, text)
+        a = dns_record(host, 1, socket.inet_aton('127.0.0.1'))
+        if self.style == 'mute':
+            return []
+        if rtype == 12 and labels == self.SERVICE:
+            return [ptr] if self.style == 'bare' else [ptr, srv, txt, a]
+        if labels == self.instance:
+            return {33: [srv, a], 16: [txt]}.get(rtype, [])
+        return []
+
+    def serve(self):
+        while True:
+            try:
+                data, sender = self.sock.recvfrom(2048)
+                ident = struct.unpack_from('>H', data)[0]
+                labels, pos = discover._labels(data, 12)
+                rtype = struct.unpack_from('>H', data, pos)[0]
+                self.questions.append((tuple(labels), rtype, sender[1]))
+                records = self.records(tuple(labels), rtype)
+                if records:
+                    self.sock.sendto(struct.pack('>HHHHHH', ident, 0x8400, 0, len(records), 0, 0)
+                                     + b''.join(records), sender)
+            except OSError:
+                return
+
+
+class SilentDevice:
+    """Stands in for the socket module inside tmremote.discover, and makes 127.0.0.1 behave like a
+    device that says nothing at all on a port it does not serve, instead of refusing it.
+
+    Such ports are sent to a listening socket whose queue is full: the system drops further
+    connection attempts to it without a word."""
+
+    def __init__(self, serves):
+        self.serves = set(serves)
+        self.hole = socket.socket()
+        self.hole.bind(('127.0.0.1', 0))
+        self.hole.listen(0)
+        self.fill = []
+        for _ in range(3):
+            caller = socket.socket()
+            caller.setblocking(False)
+            caller.connect_ex(self.hole.getsockname())
+            self.fill.append(caller)
+        time.sleep(0.2)
+
+    def close(self):
+        for sock in self.fill + [self.hole]:
+            sock.close()
+
+    def __getattr__(self, name):
+        return getattr(socket, name)
+
+    def route(self, address):
+        return address if address[1] in self.serves else self.hole.getsockname()
+
+    def socket(self, *args, **kwargs):
+        device = self
+
+        class Routed(socket.socket):
+            def connect_ex(self, address):
+                return super().connect_ex(device.route(address))
+
+        return Routed(*args, **kwargs)
+
+    def create_connection(self, address, timeout=None):
+        return socket.create_connection(self.route(address), timeout)
 
 
 class ProtocolTest(unittest.TestCase):
@@ -516,11 +620,75 @@ class FindWithoutMdnsTest(unittest.TestCase):
         self.assertEqual(found, (port, ''))
         self.assertEqual(discover.find_port('127.0.0.1', known=(stale,), scan=False), (None, 'not found'))
 
-    def test_unreachable_host_is_not_scanned(self):
-        started = time.time()
-        # 192.0.2.0/24 is reserved for documentation: nothing is there
-        self.assertEqual(discover.find_port('192.0.2.1', known=(42217,)), (None, 'unreachable'))
-        self.assertLess(time.time() - started, 5)
+    def test_address_where_nothing_is_is_not_scanned(self):
+        notes = []
+        with mock.patch.object(discover, '_knock', return_value=('silent', None, 'no answer')), \
+                mock.patch.object(discover, 'ping', return_value=(False, 'no answer')), \
+                mock.patch.object(discover, 'sweep', side_effect=AssertionError('scanned')):
+            self.assertEqual(discover.find_port('192.0.2.1', known=(42217,), note=notes.append),
+                             (None, 'unreachable'))
+        self.assertEqual(notes, ['port 42217 at 192.0.2.1: no answer', 'ping 192.0.2.1: no answer'])
+        # when the connection cannot even be tried, say that instead: it is this device, not the mixer
+        for answer in ((None, 'cannot be tried here'), (False, 'no way to that address from here')):
+            with mock.patch.object(discover, '_knock', return_value=('failed', None, 'failed (no route)')), \
+                    mock.patch.object(discover, 'ping', return_value=answer), \
+                    mock.patch.object(discover, 'sweep', side_effect=AssertionError('scanned')):
+                self.assertEqual(discover.find_port('192.0.2.1', known=(42217,)), (None, 'no route'))
+        link = MixerLink(host='192.0.2.1', client_name='iPad')
+        with mock.patch.object(discover, 'browse', return_value=[]), \
+                mock.patch.object(discover, 'ask', return_value=[]), \
+                mock.patch.object(discover, 'find_port', return_value=(None, 'no route')):
+            link._find()
+        self.assertIn('Local Network', link.status['detail'])
+
+    def test_ping_asks_the_device(self):
+        answer, words = discover.ping('127.0.0.1', timeout=0.5)
+        self.assertIn(answer, (True, None), words)     # None where a program may not ping
+        self.assertEqual(discover._checksum(b'\x08\x00\x00\x00\x12\x34\x00\x01'), 0xe5ca)
+
+    def test_ping_reads_replies_the_way_an_ipad_delivers_them(self):
+        # macOS and iOS hand a reply over with its IP header in front; Linux, where these tests run, without
+        class FakeSocket:
+            def __init__(self, replies):
+                self.replies, self.sent = list(replies), []
+
+            def sendto(self, packet, where):
+                self.sent.append(packet)
+
+            def settimeout(self, seconds):
+                pass
+
+            def recvfrom(self, size):
+                if not self.replies:
+                    raise socket.timeout()
+                return self.replies.pop(0)
+
+            def close(self):
+                pass
+
+        def header(source, options=b''):
+            return struct.pack('>BBHHHBBH4s4s', 0x45 + len(options) // 4, 0, 0, 0, 0, 64, 1, 0,
+                               socket.inet_aton(source), socket.inet_aton('192.0.2.9')) + options
+
+        def ping(*replies):
+            fake = FakeSocket(replies)
+            names = ('AF_INET', 'SOCK_DGRAM', 'IPPROTO_ICMP', 'timeout')
+            stand_in = mock.Mock(socket=lambda *args: fake, **{name: getattr(socket, name) for name in names})
+            with mock.patch.object(discover, 'socket', stand_in):
+                return discover.ping('192.0.2.1', timeout=0.05, tries=2)[0], fake.sent
+
+        reply = struct.pack('>BBHHH', 0, 0, 0, 1, 1) + b'tmremote'
+        error = struct.pack('>BBHHH', 3, 1, 0, 0, 0) + bytes(28)
+        mixer, other = ('192.0.2.1', 0), ('192.0.2.7', 0)
+        self.assertIs(ping((header('192.0.2.1') + reply, mixer))[0], True)
+        self.assertIs(ping((header('192.0.2.1', b'\x01' * 8) + reply, mixer))[0], True)       # a longer header
+        self.assertIs(ping((reply, mixer))[0], True)                                          # the Linux way
+        self.assertIs(ping((header('192.0.2.7') + reply, other))[0], False)                   # someone else's
+        self.assertIs(ping((header('192.0.2.1') + error, mixer))[0], False)                   # not a reply
+        answer, sent = ping()
+        self.assertIs(answer, False)
+        self.assertEqual(len(sent), 2)
+        self.assertEqual((sent[0][0], sent[0][1], discover._checksum(sent[0])), (8, 0, 0))    # a valid echo request
 
     def test_link_finds_the_mixer_from_its_address_alone(self):
         link = MixerLink(host='127.0.0.1', client_name='iPad')
@@ -547,7 +715,7 @@ class FindWithoutMdnsTest(unittest.TestCase):
         link.scan_range = (free, free)                 # a "scan" of one port nobody listens on
         self.demo.close()
         pauses = []
-        with mock.patch.object(discover, 'browse', return_value=[]):
+        with mock.patch.object(discover, 'browse', return_value=[]), mock.patch.object(discover, 'ask', return_value=[]):
             for _ in range(6):
                 link._next_scan = 0.0
                 self.assertEqual(link._find(), ('127.0.0.1', None))
@@ -567,11 +735,223 @@ class FindWithoutMdnsTest(unittest.TestCase):
         self.assertRegex(out.stdout, r'127\.0\.0\.1\s+port %d\s+Demo TouchMix \(MicroX16\)' % self.demo.port)
 
     def test_link_says_why_when_nothing_is_there(self):
+        def nothing(ip, ports, **options):          # a search in which no port gave a sign of life
+            ports = list(ports)
+            return {'mixer': None, 'open': [], 'refused': 0, 'silent': len(ports), 'tried': len(ports),
+                    'total': len(ports), 'errors': {}, 'at_once': 128, 'stopped': False}
+
+        for given, expected, searched in (
+                ({'host': '192.0.2.1'}, 'Is the mixer on, and is this device on the same network?', 1),
+                ({'fallback_host': '192.0.2.1'}, "Is this device on the mixer's Wi-Fi?", 0)):
+            link = MixerLink(client_name='iPad', **given)
+            with mock.patch.object(discover, 'browse', return_value=[]), \
+                    mock.patch.object(discover, 'ask', return_value=[]), \
+                    mock.patch.object(discover, '_knock', return_value=('silent', None, 'no answer')), \
+                    mock.patch.object(discover, 'ping', return_value=(False, 'no answer')), \
+                    mock.patch.object(discover, 'sweep', side_effect=nothing) as sweep, \
+                    self.assertLogs('tmremote', level='INFO') as logs:
+                self.assertEqual(link._find(), ('192.0.2.1', None))
+                self.assertEqual(link._find(), ('192.0.2.1', None))
+            self.assertEqual(link.status['state'], 'searching')
+            self.assertEqual(link.status['detail'], 'nothing answers at 192.0.2.1. ' + expected)
+            # An address someone gave is searched even so, once, then again only after a pause;
+            # one that was only assumed is not.
+            self.assertEqual(sweep.call_count, searched)
+            # what the search found out is in the log, once, however often it is found again
+            said = [r.getMessage() for r in logs.records]
+            self.assertEqual(said[:4], ['192.0.2.1 did not answer when asked for its mixer service (mDNS)',
+                                        'port 42217 at 192.0.2.1: no answer', 'port 54596 at 192.0.2.1: no answer',
+                                        'ping 192.0.2.1: no answer'])
+            self.assertEqual(len(said), 4 + 2 * searched)
+
+    def test_search_shows_how_far_it_is(self):
         link = MixerLink(host='192.0.2.1', client_name='iPad')
-        link.start()
-        self.addCleanup(link.stop)
-        wait_for(lambda: 'Wi-Fi' in link.status['detail'], timeout=15, what='explanation')
-        self.assertEqual(link.status['state'], 'searching')
+        seen = []
+
+        def find_port(host, progress=None, **options):
+            for done in (0, 14116, 14117, 28233):
+                progress(done, 28233)
+                seen.append(link.status['detail'])
+            return None, 'not found'
+
+        with mock.patch.object(discover, 'browse', return_value=[]), \
+                mock.patch.object(discover, 'ask', return_value=[]), \
+                mock.patch.object(discover, 'find_port', side_effect=find_port) as search:
+            link._find()
+        self.assertEqual([re.search(r'(\d+)%', text).group(1) for text in seen], ['0', '49', '50', '100'])
+        self.assertIn('Searching the ports of 192.0.2.1', seen[0])
+        self.assertTrue(search.call_args[1]['wide'])        # an address someone gave is searched completely
+        self.assertEqual(link.status['detail'], 'no TouchMix found at 192.0.2.1')
+
+
+class AskTheDeviceTest(unittest.TestCase):
+    """The discovery question sent to one address: what finds the mixer's port from an iPad."""
+
+    def setUp(self):
+        self.demo = DemoMixer()
+        self.addCleanup(self.demo.close)
+
+    def responder(self, **options):
+        fake = FakeResponder(self.demo.port, **options)
+        self.addCleanup(fake.close)
+        return fake
+
+    def test_answer_with_everything_in_it(self):
+        fake = self.responder()
+        self.assertEqual(discover.ask('127.0.0.1', port=fake.port),
+                         [{'ip': '127.0.0.1', 'port': self.demo.port, 'name': 'Band TouchMix', 'model': 'MicroX16'}])
+        self.assertEqual([q[:2] for q in fake.questions], [(('_ds2inet', '_tcp', 'local'), 12)])
+        self.assertNotEqual(fake.questions[0][2], 5353)      # asked from an ordinary port, as an app must
+
+    def test_answer_that_only_names_the_service_is_followed_up(self):
+        fake = self.responder(style='bare', instance='Mix.16 (stage)')      # a dot inside the name
+        self.assertEqual(discover.ask('127.0.0.1', port=fake.port),
+                         [{'ip': '127.0.0.1', 'port': self.demo.port, 'name': 'Mix.16 (stage)', 'model': 'MicroX16'}])
+        self.assertEqual(sorted(q[1] for q in fake.questions), [12, 16, 33])
+        self.assertEqual(fake.questions[1][0], ('Mix.16 (stage)', '_ds2inet', '_tcp', 'local'))
+
+    def test_no_answer(self):
+        fake = self.responder(style='mute')
+        started = time.time()
+        self.assertEqual(discover.ask('127.0.0.1', timeout=0.3, tries=2, port=fake.port), [])
+        self.assertLess(time.time() - started, 2)
+        self.assertEqual(len(fake.questions), 2)
+        closed = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        closed.bind(('127.0.0.1', 0))
+        port = closed.getsockname()[1]
+        closed.close()
+        self.assertEqual(discover.ask('127.0.0.1', timeout=0.3, port=port), [])       # nobody listens there
+
+    def test_link_takes_the_port_from_the_answer_without_searching(self):
+        fake = self.responder()
+        link = MixerLink(host='127.0.0.1', client_name='iPad')
+        with mock.patch.object(discover, 'MDNS_PORT', fake.port), \
+                mock.patch.object(discover, 'browse', return_value=[]), \
+                mock.patch.object(discover, 'locate', side_effect=AssertionError('searched the ports')), \
+                self.assertLogs('tmremote', level='INFO') as logs:
+            link.start()
+            self.addCleanup(link.stop)
+            wait_for(lambda: online(link), what='link online')
+        self.assertIn('the mixer at 127.0.0.1 says its control port is %d' % self.demo.port,
+                      [r.getMessage() for r in logs.records])
+
+    def test_discover_command_asks_the_device(self):
+        fake = self.responder()
+        out = subprocess.run([sys.executable, '-c',
+                              'import sys; from tmremote import discover, __main__ as m\n'
+                              'discover.MDNS_PORT = %d\n'
+                              'discover.locate = None\n'
+                              'sys.exit(m.main(["--discover", "--ipad", "--host", "127.0.0.1"]))' % fake.port],
+                             cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn('Asking 127.0.0.1 itself', out.stdout)
+        self.assertRegex(out.stdout, r'127\.0\.0\.1\s+port %d\s+Band TouchMix \(MicroX16\)' % self.demo.port)
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'the stand-in for a silent device relies on Linux')
+class SilentDeviceTest(unittest.TestCase):
+    """A mixer that answers a ping but says nothing on a port it does not serve: what the first real
+    TouchMix did. The search has to go on anyway, and cannot count on a refusal to move along."""
+
+    def setUp(self):
+        self.demo = DemoMixer()
+        self.addCleanup(self.demo.close)
+        self.device = SilentDevice(serves=[self.demo.port])
+        self.addCleanup(self.device.close)
+        self.around = (self.demo.port - 60, self.demo.port + 60)
+
+    def locate(self, ping, **options):
+        notes = []
+        with mock.patch.object(discover, 'socket', self.device), \
+                mock.patch.object(discover, 'ping', return_value=ping):
+            found = discover.locate('127.0.0.1', known=(42217, 54596), note=notes.append, **options)
+        return found, notes
+
+    def test_stand_in_is_silent(self):
+        with mock.patch.object(discover, 'socket', self.device):
+            self.assertEqual(discover._knock('127.0.0.1', 42217, connect_timeout=0.3)[0], 'silent')
+            self.assertEqual(discover.probe('127.0.0.1', 42217), ('unreachable', None))
+            self.assertEqual(discover.probe('127.0.0.1', self.demo.port)[0], 'mixer')
+
+    def test_mixer_is_found_though_no_other_port_answers(self):
+        seen = []
+        (mixer, reason), notes = self.locate((True, 'answered'), scan_range=self.around, parallel=40,
+                                             progress=lambda done, total: seen.append((done, total)))
+        self.assertEqual((mixer, reason),
+                         ({'ip': '127.0.0.1', 'port': self.demo.port, 'name': 'Demo TouchMix', 'model': 'MicroX16'}, ''))
+        self.assertEqual(notes[:4], ['port 42217 at 127.0.0.1: no answer', 'port 54596 at 127.0.0.1: no answer',
+                                     'ping 127.0.0.1: answered', 'searching 121 ports at 127.0.0.1 for the mixer'])
+        self.assertRegex(notes[4], r'^searched \d+ of 121 ports at 127\.0\.0\.1 in \d+ s, up to 40 at a time: '
+                                   r'0 refused, \d+ gave no answer, a TouchMix on port %d$' % self.demo.port)
+        self.assertTrue(seen and all(total == 121 for _, total in seen))
+
+    def test_search_goes_on_where_ping_cannot_be_tried(self):
+        (mixer, _), _ = self.locate((None, 'cannot be tried here'), scan_range=self.around, parallel=40)
+        self.assertEqual(mixer['port'], self.demo.port)
+
+    def test_no_search_when_it_does_not_answer_a_ping_either(self):
+        with mock.patch.object(discover, 'sweep', side_effect=AssertionError('scanned')):
+            self.assertEqual(self.locate((False, 'no answer'))[0], (None, 'unreachable'))
+
+    def test_address_that_was_given_is_searched_whatever_the_ping_says(self):
+        # the ping cannot be tried out on an iPad from here; it must not be able to call the search off
+        with mock.patch.object(discover, 'EVERY_PORT', self.around):
+            (mixer, reason), _ = self.locate((False, 'no answer'), scan_range=self.around, parallel=40, wide=True)
+            self.assertEqual((mixer['port'], reason), (self.demo.port, ''))
+            self.device.serves.clear()                      # and now the mixer is switched off
+            found, notes = self.locate((False, 'no answer'), scan_range=self.around, parallel=60, wide=True)
+        self.assertEqual(found, (None, 'silent'))
+        self.assertRegex(notes[-1], r': 0 refused, 121 gave no answer$')
+
+    def test_ports_of_the_mixer_s_other_services_are_left_alone(self):
+        tried = []
+
+        def sweep(ip, ports, **options):
+            tried.extend(ports)
+            return {'mixer': None, 'open': [], 'refused': 0, 'silent': len(tried), 'tried': len(tried),
+                    'total': len(tried), 'errors': {}, 'at_once': 1, 'stopped': False}
+
+        with mock.patch.object(discover, 'sweep', side_effect=sweep):
+            self.locate((True, 'answered'), wide=True)
+        self.assertEqual(len(tried), 65535 - 1024 + 1 - 3)          # all but 12865 and the two tried first
+        self.assertEqual(tried[0], 32768)                           # the likely range first
+        self.assertFalse({22, 23, 12865, 42217, 54596} & set(tried))
+
+    def test_port_outside_the_usual_range_is_found_when_the_address_was_given(self):
+        low = self.demo.port + 5
+        with mock.patch.object(discover, 'EVERY_PORT', (self.demo.port - 20, low + 30)):
+            (mixer, reason), _ = self.locate((True, 'answered'), scan_range=(low, low + 30), parallel=40)
+            self.assertEqual((mixer, reason), (None, 'not found'))
+            (mixer, reason), notes = self.locate((True, 'answered'), scan_range=(low, low + 30), parallel=40, wide=True)
+        self.assertEqual(mixer['port'], self.demo.port)
+        self.assertIn('searching 56 ports at 127.0.0.1 for the mixer', notes)
+
+    def test_search_stays_within_the_sockets_there_are(self):
+        # an iPad app gets 256 open files in all; here even fewer, and the search asks for more
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        in_use = len(os.listdir('/proc/self/fd'))
+        ports = [p for p in range(self.demo.port - 150, self.demo.port + 1)]
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (in_use + 24, hard))
+            with mock.patch.object(discover, 'socket', self.device):
+                tally = discover.sweep('127.0.0.1', ports, timeout=0.2, parallel=120)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+        self.assertEqual(tally['mixer'], (self.demo.port, ('Demo TouchMix', 'MicroX16')))
+        self.assertEqual((tally['tried'], dict(tally['errors'])), (151, {}))
+        self.assertLessEqual(tally['at_once'], 24)          # it made do with what there was
+        self.assertGreaterEqual(tally['at_once'], 8)
+
+    def test_search_can_be_called_off(self):
+        stop = threading.Event()
+        threading.Timer(0.3, stop.set).start()
+        started = time.time()
+        with mock.patch.object(discover, 'socket', self.device):
+            tally = discover.sweep('127.0.0.1', range(1024, 9000), timeout=5, parallel=20, stop=stop)
+        self.assertLess(time.time() - started, 2)
+        self.assertTrue(tally['stopped'])
+        self.assertIsNone(tally['mixer'])
 
 
 class WebUITest(unittest.TestCase):

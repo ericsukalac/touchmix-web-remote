@@ -16,15 +16,30 @@ something is a guess, it says so.
 * All integers are little-endian; floats are 32-bit IEEE 754.
 * The mixer picks its control port itself. It has been seen on 42217 and,
   after a reboot, on 54596; both are in the range Linux hands out for "any
-  free port" (32768–60999).
+  free port" (32768–60999, up to 61000 on older kernels).
 * The mixer advertises the port over mDNS/DNS-SD as service
   `_ds2inet._tcp`. The TXT record carries the device type.
-* On its own Wi-Fi network the mixer is 192.168.1.1.
+* On its own Wi-Fi network the mixer is 192.168.1.1. It can also join an
+  existing network, and then has whatever address that network gives it.
+* A real TouchMix-16 answered a ping while connection attempts to 42217 and
+  54596 got no answer at all (seen once, December 2026, from this project).
+  So it probably says nothing on a port it does not serve, where most
+  devices refuse the connection. A search for its port cannot take silence
+  to mean that nothing is there.
 
-Where mDNS is not available (an app on iOS may not send multicast without a
-special entitlement from Apple), the port can be found by connecting: the
-mixer speaks first, so a port that greets with a hello message is the one.
-`tmremote/discover.py` does both.
+`tmremote/discover.py` finds the port in three ways, from quick to slow:
+
+1. The usual mDNS question, sent by multicast to the whole network. Not
+   possible from an app on iOS, which may not send multicast without a
+   special entitlement from Apple, and blocked on some networks.
+2. The same question sent to the mixer's address alone, by ordinary unicast
+   UDP to port 5353 (RFC 6762, sections 5.5 and 6.7). mDNS responders answer
+   it like the multicast one. This needs the mixer's address but no
+   multicast. Checked against Avahi; whether the mixer's responder answers
+   is not known yet.
+3. Connecting: the mixer speaks first, so a port that greets with a hello
+   message is the one. Ports 22, 23 and 12865, where the mixer runs other
+   services, are never tried.
 
 ## Framing
 

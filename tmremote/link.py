@@ -30,6 +30,7 @@ SILENCE_TIMEOUT = 8.0      # no data at all for this long: the link is dead
 RETRY_DELAY = 2.0
 SCAN_PAUSE = 30.0          # after a port scan that found nothing, wait this long before the next,
 SCAN_PAUSE_MAX = 300.0     # twice as long each time, up to this
+NOTE_AGAIN = 600.0         # the same finding about the search is logged again after this long
 
 
 def safe_client_name(name):
@@ -92,6 +93,7 @@ class MixerLink:
         self._last_port = None       # where the mixer was last time
         self._next_scan = 0.0
         self._scan_pause = SCAN_PAUSE
+        self._noted = {}             # what the search has reported -> when
         self.scan_range = discover.SCAN_RANGE
 
     # ------------------------------------------------------------ thread
@@ -215,6 +217,7 @@ class MixerLink:
                 target = self._find()
                 if target and target[1]:
                     self._last_port = target[1]
+                    self._noted.clear()
                     self._session(*target)
                 elif not target:
                     self._set_status(state='searching', detail='')
@@ -257,25 +260,60 @@ class MixerLink:
             if not host:
                 return None
 
-        # No mDNS answer (always the case on an iPad): ask the mixer itself.
+        # No answer to the question put to everyone (always the case on an iPad, where an app may
+        # not send it). Put it to the device at that address alone.
+        for mixer in discover.ask(host):
+            self._note('the mixer at %s says its control port is %d' % (host, mixer['port']))
+            self._next_scan, self._scan_pause = 0.0, SCAN_PAUSE
+            return host, mixer['port']
+        self._note('%s did not answer when asked for its mixer service (mDNS)' % host)
+
+        # Still nothing: connect to its ports until one greets like a mixer.
         known = tuple(dict.fromkeys(p for p in (self._last_port,) + discover.KNOWN_PORTS if p))
         scan = time.monotonic() >= self._next_scan
+        shown = [None]
+
+        def progress(done, total):
+            percent = done * 100 // max(total, 1)
+            if percent != shown[0]:
+                shown[0] = percent
+                self._set_status(state='searching', detail='the mixer did not say where its control port is. '
+                                 'Searching the ports of %s: %d%%' % (host, percent))
+
         port, reason = discover.find_port(host, known=known, scan=scan, scan_range=self.scan_range,
-                                          stop=self._stop)
+                                          wide=bool(self.host), stop=self._stop, progress=progress,
+                                          note=self._note)
         if port:
             self._next_scan, self._scan_pause = 0.0, SCAN_PAUSE
             return host, port
-        if reason == 'unreachable':
-            detail = 'nothing answers at %s. Is this device on the mixer\'s Wi-Fi?' % host
+        if self._stop.is_set():
+            return host, None
+        if reason == 'no route':
+            detail = ('this device cannot connect to %s at all. Is Wi-Fi on? On an iPad, also check Settings, '
+                      'Privacy & Security, Local Network: a-Shell has to be switched on there' % host)
+            self._set_status(state='searching', detail=detail)
+            return host, None
+        if scan and reason in ('silent', 'not found'):      # a long search for nothing: not again right away
+            self._next_scan = time.monotonic() + self._scan_pause
+            self._scan_pause = min(self._scan_pause * 2, SCAN_PAUSE_MAX)
+        if reason in ('unreachable', 'silent'):
+            if self.host:
+                detail = 'nothing answers at %s. Is the mixer on, and is this device on the same network?' % host
+            else:
+                detail = 'nothing answers at %s. Is this device on the mixer\'s Wi-Fi?' % host
         else:
-            if scan:
-                self._next_scan = time.monotonic() + self._scan_pause
-                self._scan_pause = min(self._scan_pause * 2, SCAN_PAUSE_MAX)
             detail = 'no TouchMix found at %s' % host
             if not self.host:
                 detail += '. If the mixer has joined another network, start again with --host and its address there'
         self._set_status(state='searching', detail=detail)
         return host, None
+
+    def _note(self, text):
+        """Log a finding of the search, but not each of the many times it is found again."""
+        now = time.monotonic()
+        if now - self._noted.get(text, -NOTE_AGAIN) >= NOTE_AGAIN:
+            self._noted[text] = now
+            log.info('%s', text)
 
     def _close_socket(self):
         sock, self._sock = self._sock, None

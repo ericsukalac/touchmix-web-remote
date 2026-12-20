@@ -3,11 +3,12 @@
 This puts the whole remote on the iPad: no computer, no extra box. Open this
 page on the iPad itself, so the commands can be copied and pasted.
 
-> **How far this has been tried:** steps 1 to 3 work on a real iPad (version
-> 0.1.2, December 2026). Step 4, with the real mixer, has not been tried by
-> anyone yet, and neither have a few things marked "untried" below. If a step
-> does not behave as described, that is useful to know: see
-> [When it does not work](#when-it-does-not-work).
+> **How far this has been tried:** steps 1 to 3 work on a real iPad
+> (December 2026). Step 4, with the real mixer, has been tried once, with
+> version 0.1.2, which could not find the mixer; version 0.1.3 looks for it
+> differently. Nobody has got through step 4 yet, and a few other things
+> below are marked "untried". If a step does not behave as described, that
+> is useful to know: see [When it does not work](#when-it-does-not-work).
 
 ## What you need
 
@@ -71,8 +72,8 @@ that address there. a-Shell must stay visible, or iOS stops it.
 ## 4. With the real mixer
 
 **The first time, turn the amplifiers off or unplug the mixer's outputs.**
-This has never been tried against a real mixer, and a mistake in it could set
-a level nobody intended.
+This has never controlled a real mixer, and a mistake in it could set a
+level nobody intended.
 
 1. Connect the iPad to the same Wi-Fi the official app used: in most setups
    that is the mixer's own Wi-Fi network (Settings → Wi-Fi on the iPad).
@@ -82,11 +83,21 @@ a level nobody intended.
    python3 tmremote.pyz --ipad
    ```
 
+   That is for the mixer's own Wi-Fi. If the mixer has instead joined your
+   home or venue network, add its address, which the mixer shows in its
+   network settings (yours in place of `192.168.0.50`):
+
+   ```sh
+   python3 tmremote.pyz --ipad --host 192.168.0.50
+   ```
+
 3. The iPad asks whether a-Shell may find and connect to devices on your
    local network. Choose **Allow**. (If it was refused by accident: Settings →
    Privacy & Security → Local Network, switch a-Shell on.)
-4. The page first says it is looking for the mixer. Give it up to half a
-   minute the first time.
+4. The page first says it is looking for the mixer. Normally that takes a
+   few seconds. If the mixer does not tell where its control port is, the
+   page says "Searching the ports of" its address, with a percentage; that
+   can take a few minutes, and it is fine to wait.
 5. Once it has found the mixer it shows the mixer's channels, with an orange
    bar saying **View only**. That is expected: the mixer does not let a new
    device change anything until it is allowed.
@@ -101,16 +112,6 @@ a level nobody intended.
    * move a fader on the iPad and watch it move on the mixer;
    * move one on the mixer and watch the iPad;
    * a mute, an aux send, one EQ band.
-
-If the mixer is not on its own Wi-Fi but has joined a home or venue network,
-the remote has to be told the mixer's address, which the mixer shows in its
-network settings:
-
-```sh
-python3 tmremote.pyz --ipad --host 192.168.0.50
-```
-
-(with the mixer's real address in place of `192.168.0.50`).
 
 ## While mixing
 
@@ -150,7 +151,8 @@ into it:
 2. **A screenshot of a-Shell** showing what it printed.
 3. **A screenshot of the Connection panel:** tap the mixer name (or the
    coloured dot) at the top left of the mixer page.
-4. **What this prints** (it only looks, it changes nothing on the mixer):
+4. **What this prints** (it only looks, it changes nothing on the mixer;
+   add `--host` and the address if you use one):
 
    ```sh
    python3 tmremote.pyz --ipad --discover
@@ -164,9 +166,12 @@ Common cases:
 | `Fatal Python error` … `failed to read thread state` | An earlier run is still half-alive inside a-Shell, for example after Ctrl-C. Close a-Shell completely (swipe it away), open it again and run the command once. |
 | Text appears but no mixer page | An old version: 0.1.0 could not open the page. Download again (step 2). If it still happens, a-Shell prints an address after a few seconds: follow what it says there, and send the log. |
 | The page opens but never connects, even with `--demo`, and a-Shell keeps printing `mixer link failed` | Versions before 0.1.2 did this on the iPad. Close a-Shell, open it again, download again (step 2) and check that `python3 tmremote.pyz --version` prints 0.1.2 or newer. |
-| "nothing answers at 192.168.1.1" | The iPad is not on the mixer's Wi-Fi, or a-Shell was not allowed onto the local network (step 4.3). |
+| "nothing answers at …" although the mixer is on and at that address | Versions before 0.1.3 said this about a real mixer. Close a-Shell, open it again, download again (step 2) and check that `python3 tmremote.pyz --version` prints 0.1.3 or newer. |
+| "nothing answers at 192.168.1.1" | The iPad is not on the mixer's Wi-Fi. If the mixer has joined another network, use `--host` (step 4.2). |
+| "this device cannot connect to … at all" | Wi-Fi is off, or a-Shell was not allowed onto the local network (step 4.3). |
+| "Searching the ports of …" with a percentage | The mixer did not say where its control port is, so every port is tried. Let it run; it can take a few minutes. |
 | "no TouchMix found at 192.168.1.1" | Something is at that address, but not the mixer: typically a home router. The mixer has joined that network and has another address; use `--host` as above. |
-| It keeps saying "Looking for the mixer" | The first search can take half a minute. After that, tap the mixer name, then **Reload from mixer**. |
+| It keeps saying "Looking for the mixer" and "no TouchMix found" | The search went through every port without finding the mixer. Tap the mixer name, then **Reload from mixer** to search again, and send the log. |
 | "View only" does not go away | The name has to be allowed on the mixer itself (step 4.5), then **Check again**. |
 | The page is blank after coming back to a-Shell | Close a-Shell and start again. |
 | The faders move here but not on the mixer, or the wrong thing moves | Stop and report it. That is exactly what the first test is for. |

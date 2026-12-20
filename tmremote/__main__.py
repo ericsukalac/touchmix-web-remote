@@ -88,16 +88,33 @@ def find_and_tell(args):
     found = discover.browse(timeout=3.0)
     address = (args.host or '').partition(':')[0] or (MIXER_AP_ADDRESS if args.ipad else '')
     if not found and address:
-        say('No answer to the discovery query (normal on an iPad). Trying %s directly; '
-            'this can take half a minute.' % address)
-        mixer, reason = discover.locate(address, known=discover.KNOWN_PORTS)
+        say('No answer to the discovery query sent to the whole network (normal on an iPad).')
+        say('Asking %s itself for its mixer service...' % address)
+        found = discover.ask(address, tries=3)
+        say('It answered.' if found else 'No answer to that either.')
+    if not found and address:
+        say('Trying the ports of %s one by one. This can take a few minutes.' % address)
+        shown = [0]
+
+        def progress(done, total):
+            tenth = done * 10 // max(total, 1)
+            if tenth != shown[0]:
+                shown[0] = tenth
+                say('    %d%% searched' % (tenth * 10))
+
+        mixer, reason = discover.locate(address, known=discover.KNOWN_PORTS, wide=bool(args.host),
+                                        progress=progress, note=lambda text: say('    ' + text))
         if mixer:
             found = [mixer]
-        elif reason == 'unreachable':
-            say('Nothing answers at %s. Is this device on the same network as the mixer?' % address)
+        elif reason == 'no route':
+            say('This device cannot connect to %s at all. Is Wi-Fi on? On an iPad, also check\n'
+                'Settings, Privacy & Security, Local Network: a-Shell has to be switched on there.' % address)
+            return 1
+        elif reason in ('unreachable', 'silent'):
+            say('Nothing answers at %s. Is the mixer on, and is this device on the same network?' % address)
             return 1
         else:
-            say('Something answers at %s, but it does not look like a TouchMix.' % address)
+            say('Something answers at %s, but no TouchMix was found there.' % address)
             return 1
     for m in found:
         say('%-15s port %-5d %s (%s)' % (m['ip'], m['port'], m['name'], m['model']))

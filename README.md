@@ -5,13 +5,14 @@ in a web browser, for when the official iPad app no longer runs on your iPad.
 
 ![The main mix on an iPad-sized screen](docs/screenshots/main-mix.png)
 
-> **Status: runs on a real iPad with the pretend mixer; not yet run against
-> a real mixer.** Version 0.1.2 has been run inside a-Shell on an iPad
-> (December 2026): the page opens and connects to the built-in simulator. The
-> simulator was written from the same notes as the rest, so that proves
-> little about the real thing. Treat the first run with a mixer as a test:
-> amplifiers off, and compare with the mixer's own screen. Reports of what
-> happens are very welcome. Details:
+> **Status: runs on a real iPad with the pretend mixer; has not yet
+> connected to a real mixer.** Inside a-Shell on an iPad (December 2026) the
+> page opens and connects to the built-in simulator. The one try with a real
+> TouchMix-16 so far, with version 0.1.2, did not find the mixer on the
+> network; 0.1.3 looks for it differently. The simulator was written from the
+> same notes as the rest, so it proves little about the real thing. Treat the
+> first run with a mixer as a test: amplifiers off, and compare with the
+> mixer's own screen. Reports of what happens are very welcome. Details:
 > [What is not known yet](#what-is-not-known-yet).
 
 **Credit where it is due:** the mixer's control protocol was reverse-engineered
@@ -155,10 +156,13 @@ What to expect:
   it. Coming back, the bridge is built to reconnect and reload everything
   from the mixer by itself. Set Auto-Lock to Never while mixing (Settings →
   Display & Brightness).
-* **Finding the mixer takes a moment longer.** An iPad app is not allowed to
-  ask the network where the mixer's control port is, so the bridge tries the
-  ports the mixer is known to use and, failing that, knocks on the range it
-  picks them from (a few seconds).
+* **It needs the mixer's address.** An iPad app is not allowed to ask the
+  whole network where the mixer is. On the mixer's own Wi-Fi the address is
+  always 192.168.1.1 and nothing has to be typed; if the mixer has joined
+  your network, give its address with `--host`. The bridge then asks the
+  mixer itself for its control port. If that gets no answer, it tries the
+  mixer's ports one by one, which can take a few minutes; the page shows how
+  far it is.
 * **Stop it by closing a-Shell,** not with Ctrl-C. In a-Shell a command is
   a thread inside the app, and a Python that was cut short keeps the next
   one from starting until the app has been closed (seen on the iPad, as
@@ -261,6 +265,12 @@ Known so far:
   simulated mixer. Versions 0.1.0 and 0.1.1 could not connect there; the
   [release notes](https://github.com/ericsukalac/touchmix-web-remote/releases)
   and [Inside a-Shell](#inside-a-shell) say why.
+* **A real TouchMix-16 is quiet where most devices say no.** The first try
+  with a real mixer (version 0.1.2 on the iPad, the mixer on a home network)
+  ended at "nothing answers": the mixer answered a ping, but the two ports
+  the bridge tried gave no answer at all, and 0.1.2 took that to mean nothing
+  was there. Since 0.1.3 the bridge asks the mixer for its port, and
+  otherwise searches all of its ports whether they answer or not.
 * **The tests pass on Python 3.8 to 3.14,** on Linux, against the simulator.
 
 Open points, roughly in order of how much they matter:
@@ -268,7 +278,7 @@ Open points, roughly in order of how much they matter:
 | Question | How to settle it |
 |----------|------------------|
 | Does any of this work on the real mixer, on its current firmware? | The first run above |
-| On the iPad, does the bridge find the mixer from inside a-Shell? That needs the iPad's local-network permission and the search for the mixer's port | Step 4 of the [iPad guide](docs/ipad.md) |
+| Does the mixer tell its port when asked directly, and if not, how long does the search of its ports take? | `python3 tmremote.pyz --ipad --discover --host <mixer's address>` prints each step; so does `tmremote.log` |
 | On the iPad, does it pick up again after a-Shell was in the background or the iPad was locked? | During the demo, switch to another app for a minute, come back and move a fader |
 | On the iPad, does Ctrl-C now stop it so that it can be started again without closing a-Shell? | Try it during the demo; `tmremote.log` shows what happened |
 | On the iPad, does starting it from a Shortcut work as the guide describes? | The steps in the [iPad guide](docs/ipad.md#starting-it-with-one-tap) |
@@ -344,10 +354,15 @@ and its [ios_system](https://github.com/holzschu/ios_system), not yet seen.
   the clock, reconnects to the mixer, and tests its own ports from outside,
   reopening them if nothing answers. Untried on the iPad.
 * **An iPad app may not send multicast** without a special entitlement, so
-  the bridge cannot ask for the mixer's mDNS announcement there. With
-  `--ipad` it tries the ports the mixer is known to use, then connects to
-  each port in the range it picks them from and waits for the mixer's
-  greeting. Tried against the simulator only.
+  the usual mDNS question to the whole network goes nowhere there. The
+  bridge sends the same question to the mixer's address alone, which is
+  ordinary unicast UDP (checked against Avahi; untried against the mixer).
+  Failing that, it connects to the mixer's ports until one greets like a
+  TouchMix. The first version of that search assumed a closed port refuses
+  the connection, and gave up on the real mixer, which stays silent (seen).
+  It now asks for a ping reply to tell "silent" from "not there", searches
+  an address given with `--host` whatever the ping says, waits out each
+  silent port, and keeps to the 256 open files iOS gives an app.
 
 ## Credit
 
