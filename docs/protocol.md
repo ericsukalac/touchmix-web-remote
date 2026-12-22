@@ -162,17 +162,21 @@ with firmware 3.0.9551:
   be right: `Source` on the channels QSC's app marks as playback, and
   `Phantom` going on when phantom power was switched on in that app. This
   project shows `Source` and never writes it. `Phantom` it writes since
-  0.1.6, as a switch (0 or 1), which has not been tried on a real mixer.
+  0.1.6, as a switch (0 or 1), and on that mixer this switches phantom
+  power as expected.
   The exact wire value the mixer reports for "on" has not been read from a
   log; anything from 0.5 counts as on.
 * **Anti-feedback.** `Anti FB` (Main and Aux 1 to 6) has 49 parameters:
   `Next`, `Reset`, `Simple`, `Rta Channel Select`, `State`, `Pink Level`,
   `Depth`, `Width`, then `FxEnbl` and eight filters of `BndEnbl`, `Freq`,
   `Gain`, `Q`, `Type`. This project takes `FxEnbl` for the "Filters In/Out"
-  button of that screen and shows it as the AF light of the strip. That is
-  a guess from the names. The file cannot settle it: `FxEnbl` is 1 in every
-  effect that has one (`EQ`, `GEQ`, `Anti FB`, `Room Wizard`, the filters),
-  and the seven `Anti FB` blocks are alike, all filters at 0 dB.
+  button of that screen and shows it as the AF light of the strip. That
+  began as a guess from the names, which the file could not settle: `FxEnbl`
+  is 1 in every effect that has one (`EQ`, `GEQ`, `Anti FB`, `Room Wizard`,
+  the filters), and the seven `Anti FB` blocks are alike, all filters at
+  0 dB. On a real TouchMix-16 the light then followed the mixer's
+  anti-feedback setting on Main and on the auxes, so `FxEnbl` is that
+  switch. This project shows it and never writes it.
 * A channel's `Mute` carries two more attributes, `AssignMask` and
   `MasterMask`. In that file `AssignMask` repeats the channel's group
   assignments on all 32 channels that have any: bits 0 to 8 for `Mute Asn1`

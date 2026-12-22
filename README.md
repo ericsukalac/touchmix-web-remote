@@ -11,12 +11,12 @@ in a web browser, for when the official iPad app no longer runs on your iPad.
 > and the faders track the mixer. That mixer's settings file has since been
 > held against everything the page assumes, and nothing in it disagrees.
 > Checked against the mixer so far: the faders, the pan sliders, the
-> 2-track record strip, the low-cut and high-cut switches, and the strip
-> lights for phantom power, gate, compressor, limiter and playback. That is one mixer: mutes, sends, EQ,
+> 2-track record strip, the low-cut and high-cut switches, the phantom
+> power switch, and the strip lights for phantom power, gate, compressor,
+> limiter, anti-feedback and playback. That is one mixer: mutes, sends, EQ,
 > dynamics and the rest are still to be compared with the mixer's own
-> screen. Until they have been, treat a first run as a
-> test, with the amplifiers off. Reports of what
-> happens are very welcome. Details:
+> screen. Until they have been, treat a first run as a test, with the
+> amplifiers off. Reports of what happens are very welcome. Details:
 > [What is not known yet](#what-is-not-known-yet).
 
 **Credit where it is due:** the mixer's control protocol was reverse-engineered
@@ -110,9 +110,9 @@ It also fits a phone held sideways:
   limiter and the graphic EQ.
 * **Phantom power (48 V)** for inputs 1–16, in the channel's settings under
   "Microphone". It takes two taps: the first only asks ("Tap again: 48 V
-  on"), and the question goes away after four seconds. New in 0.1.6 and not
-  yet tried on a real mixer; see
-  [First run with the real mixer](#first-run-with-the-real-mixer).
+  on"), and the question goes away after four seconds. New in 0.1.6, and
+  it works on the one real mixer it has been tried on. Before the first use
+  see [First run with the real mixer](#first-run-with-the-real-mixer).
 * **Stays in step with the mixer:** changes made on the mixer's own screen or
   by another device show up within a moment. Several browsers can be open at
   once.
@@ -147,8 +147,8 @@ wrong assumption about the mixer could set a level you did not intend.
    move a fader here and watch it there, and the other way round; a mute; an
    aux send; an EQ band.
 6. **Phantom power, the first time:** try it on a channel with nothing
-   plugged in, and watch the mixer's own 48 V button follow. Switching it
-   from here has not been tried on a real mixer yet. As at the mixer itself:
+   plugged in, and watch the mixer's own 48 V button follow. (It does on
+   the one mixer this has been tried on.) As at the mixer itself:
    it puts 48 V on that input, which some microphones (ribbon microphones
    above all) and other gear do not take well, and switching it either way
    with the channel open makes a loud pop. Mute the channel first.
@@ -343,20 +343,21 @@ Known so far:
   the 48 light came on when phantom power was switched on for one channel
   in QSC's app. So `Control > Phantom` is the right parameter and it reports
   as a switch. That was the condition for letting the page switch it, which
-  0.1.6 does, behind a second tap. What the mixer makes of a remote writing
-  it has not been seen yet.
+  0.1.6 does, behind a second tap. Tried since on the real mixer: switching
+  phantom power from the page works as expected.
 * **The pan sliders work, and so do the G and C lights and the 2-Trk Rec
   strip** (reported from the iPad with the real mixer, after 0.1.5). The L
   light on Main works too.
 * **An AF light was asked for,** for anti-feedback on the Main strip, as the
   mixer has it. It is there since 0.1.7, on Main and Aux 1–6 (the stereo
-  auxes have no anti-feedback filters). What it follows is a reading, not
-  something seen: QSC's manual calls AF "the Anti-feedback Filter is
-  engaged", the screen of those filters has one "Filters In/Out" button,
-  and the settings have one switch for the whole block, `Anti FB > FxEnbl`.
-  In the settings file of that mixer this switch is on in Main and in all
-  six auxes, with no filter cutting anything, so the page shows AF lit on
-  all seven. If the mixer does not, the light follows the wrong thing.
+  auxes have no anti-feedback filters). What it follows began as a reading:
+  QSC's manual calls AF "the Anti-feedback Filter is engaged", the screen
+  of those filters has one "Filters In/Out" button, and the settings have
+  one switch for the whole block, `Anti FB > FxEnbl`. The settings file
+  could not settle it, because that switch is on in Main and in all six
+  auxes there. The mixer did: with 0.1.7 on the iPad, the AF light follows
+  the mixer's anti-feedback setting on Main and on the auxes (which auxes
+  was not noted).
 * **"Filter on" is the mixer's Low Cut and High Cut button.** Switched on
   this page, the low and high cut change in QSC's app on the same mixer,
   and the other way round. So the reading of the settings file above was
@@ -387,9 +388,7 @@ Open points, roughly in order of how much they matter:
 
 | Question | How to settle it |
 |----------|------------------|
-| Which controls match the real mixer? Faders are reported to track; mutes, pans, sends, EQ, dynamics, groups and the output settings have not been compared | Go through them against the mixer's own screen, in both directions, and note what differs. A file from `--dump-config` shows what the mixer calls each control |
-| New in 0.1.6 and untried on a real mixer: switching phantom power from the page | On a channel with nothing plugged in: tap the switch under "Microphone" twice and see whether the mixer's own 48 V button follows, then the same for off |
-| New in 0.1.7 and untried on a real mixer: the AF light on Main and Aux 1–6. Is it lit exactly where the mixer's own AF is? | On the mixer, select Main, open Anti-Feedback and press Filters In/Out: the AF on the page's Main strip should go out and come back. If it does not follow, `tmremote.log` from that session names the setting that changed |
+| Which controls match the real mixer? Faders, pan, the filter switches, phantom power and the strip lights are reported to work; mutes, sends, EQ, dynamics, groups and the output settings have not been compared | Go through them against the mixer's own screen, in both directions, and note what differs. A file from `--dump-config` shows what the mixer calls each control |
 | The L light on the aux outputs has not been reported on (on Main it works) | Switch the limiter of an aux in and out on the mixer and watch the L on that strip |
 | On the iPad with 0.1.4: at a-Shell's command line, does Return bring the mixer page back? Does `q` and Return stop the bridge, and can it then be started again without closing a-Shell? Does Ctrl-C do anything now? | Try each during the demo; `tmremote.log` records how a stop came about |
 | On the iPad, does starting it from a Shortcut work as the guide describes? | The steps in the [iPad guide](docs/ipad.md#starting-it-with-one-tap) |
@@ -398,7 +397,7 @@ Open points, roughly in order of how much they matter:
 | FX returns: the settings file stores Width 0 for all four, where the stereo inputs store 100 | See what the mixer shows for an FX return, and what the page's Width slider does there |
 | Does the mixer echo a change back to the device that sent it, and pass it on to other devices unchanged? | Watch the Connection panel while moving things |
 | Meters: the mixer answers a poll about 10 times a second with a list of numbers, probably levels | Play audio into one channel and read `/api/debug` |
-| Things the page only shows or leaves out (the playback source, compressor mode, EQ band type, record arm) | Since 0.1.5 the log records what the mixer reports for every parameter, used by the page or not, as it came. So: do the thing on the mixer's own screen or in QSC's app with the remote running, and send `tmremote.log`. Phantom power went this way: first the light was seen to follow, then the switch was added |
+| Things the page only shows or leaves out (the playback source, compressor mode, EQ band type, record arm) | Since 0.1.5 the log records what the mixer reports for every parameter, used by the page or not, as it came. So: do the thing on the mixer's own screen or in QSC's app with the remote running, and send `tmremote.log`. Phantom power went this way: first the light was seen to follow, then the switch was added, and the switch works |
 | Scene recall, FX settings, transport | The same way for a start: do each on the mixer and see what the log heard. Otherwise a capture of the official app doing each |
 | TouchMix-8 | Should work as is (the layout comes from the mixer), untested |
 

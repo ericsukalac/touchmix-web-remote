@@ -128,7 +128,7 @@ _INPUT.update({
     ('Control', 'Delay Time'): DELAY,
     ('Control', 'Delay Enable'): SWITCH,
     # Seen on a real TouchMix-16 to follow the 48 V button as a switch (0.1.5).
-    # Writing it is untried; the page asks twice (model.GUARDED).
+    # Writing it works there too (0.1.6). The page asks twice (model.GUARDED).
     ('Control', 'Phantom'): SWITCH,
     ('Lo-Cut', 'BndEnbl'): SWITCH,
     ('Lo-Cut', 'Freq'): LOW_CUT,

@@ -7,8 +7,9 @@ page on the iPad itself, so the commands can be copied and pasted.
 > (December 2026). Step 4: with version 0.1.3, one real TouchMix-16 was found
 > at once, its settings loaded, and the faders track the mixer. Since then
 > the pan sliders, the 2-track record strip, the low-cut and high-cut
-> switches and the strip lights for phantom power, gate, compressor,
-> limiter and playback have been checked against the mixer as well. The other
+> switches, the phantom power switch and the strip lights for phantom
+> power, gate, compressor, limiter, anti-feedback and playback have been
+> checked against the mixer as well. The other
 > controls have not been compared with it one by one yet, and a few things
 > below are marked "untried", among them the keys for getting back to the
 > mixer page and for stopping, new in 0.1.4. If a step does not behave as
@@ -152,8 +153,8 @@ could set a level nobody intended.
    * move a fader on the iPad and watch it move on the mixer;
    * move one on the mixer and watch the iPad;
    * a mute, an aux send, one EQ band.
-7. **Phantom power (48 V), the first time.** New in version 0.1.6, and
-   switching it from the iPad has not been tried on a real mixer yet. Pick a
+7. **Phantom power (48 V), the first time.** New in version 0.1.6; it
+   works on the one real mixer it has been tried on. Pick a
    channel with nothing plugged in, tap its name, and under "Microphone" tap
    the switch, then tap it again when it says "Tap again: 48 V on". The 48
    light on the mixer's own screen should come on. Switch it off the same

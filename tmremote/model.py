@@ -161,8 +161,9 @@ LIGHTS = {
               ('C', 'dyn', 'Comp', 'Enable'), ('PB', 'pb', 'Control', 'Source')],
     # AF: QSC's manual has it as "the Anti-feedback Filter is engaged", and the
     # screen of those filters has one "Filters In/Out" button. That is taken to
-    # be FxEnbl of the block, as with the EQ. Not seen on a mixer yet: in the
-    # one settings file there is, it is on in every output.
+    # be FxEnbl of the block, as with the EQ. The one settings file there is
+    # could not show it (on in every output); a real TouchMix-16 did: the
+    # light follows the mixer on Main and on the auxes (0.1.7).
     'bus': [('L', 'dyn', 'Comp', 'Enable'), ('AF', 'dyn', 'Anti FB', 'FxEnbl')],
 }
 
