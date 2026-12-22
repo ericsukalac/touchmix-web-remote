@@ -156,9 +156,13 @@ with firmware 3.0.9551:
   are the G and C (on outputs L) of the mixer's screen. `Control > Phantom`
   is phantom power. `Control > Source` is taken to be 1 where the channel
   plays a recorded track; `Control > Tracking` has the same value on every
-  input of that file. This project shows `Phantom` and `Source` and never
-  writes them. Which wire value they take has not been seen; a switch is
-  assumed, on from 0.5.
+  input of that file. On a real TouchMix-16 both lights were then seen to
+  be right: `Source` on the channels QSC's app marks as playback, and
+  `Phantom` going on when phantom power was switched on in that app. This
+  project shows `Source` and never writes it. `Phantom` it writes since
+  0.1.6, as a switch (0 or 1), which has not been tried on a real mixer.
+  The exact wire value the mixer reports for "on" has not been read from a
+  log; anything from 0.5 counts as on.
 * A channel's `Mute` carries two more attributes, `AssignMask` and
   `MasterMask`. In that file `AssignMask` repeats the channel's group
   assignments on all 32 channels that have any: bits 0 to 8 for `Mute Asn1`
@@ -256,7 +260,7 @@ is `tmremote/curves.py`.
 | Compressor make-up gain | linear 0…20 dB |
 | De-esser amount / frequency | linear 0…10 / exponential 1…10 kHz |
 
-Controls without a known curve (phantom power, compressor mode, EQ band
+Controls without a known curve (compressor mode, EQ band
 type, the FX engines' parameters, and more) are neither shown nor written by
 this project.
 

@@ -96,8 +96,8 @@ It also fits a phone held sideways:
   right.
 * **The mixer's own strip lights:** 48 (phantom power), G (gate in), C
   (compressor in) and PB (the channel plays a recorded track) on the inputs,
-  L (limiter in) on the outputs. Phantom power and playback are shown only:
-  the page cannot switch them.
+  L (limiter in) on the outputs. Playback is shown only: the page cannot
+  switch it.
 * **Aux and FX mixes (sends on faders):** pick Aux 1–6, 7/8, 9/10 or FX 1–4 at
   the top and the faders become the sends to that mix, in blue, with the send
   mutes. The master on the right is that aux.
@@ -105,6 +105,11 @@ It also fits a phone held sideways:
   low/high cut, the EQ, gate, compressor, de-esser, every send, and DCA and
   mute-group assignment. Outputs have output gain, delay, low/high cut, EQ,
   limiter and the graphic EQ.
+* **Phantom power (48 V)** for inputs 1–16, in the channel's settings under
+  "Microphone". It takes two taps: the first only asks ("Tap again: 48 V
+  on"), and the question goes away after four seconds. New in 0.1.6 and not
+  yet tried on a real mixer; see
+  [First run with the real mixer](#first-run-with-the-real-mixer).
 * **Stays in step with the mixer:** changes made on the mixer's own screen or
   by another device show up within a moment. Several browsers can be open at
   once.
@@ -112,8 +117,7 @@ It also fits a phone held sideways:
   reloads everything from the mixer when it does.
 
 Not there yet: meters, scene recall, the FX engines' own settings (reverb
-time and so on), recording transport and arming, switching phantom power,
-renaming channels. See [What is not known yet](#what-is-not-known-yet).
+time and so on), recording transport and arming, renaming channels. See [What is not known yet](#what-is-not-known-yet).
 
 ## First run with the real mixer
 
@@ -139,6 +143,12 @@ wrong assumption about the mixer could set a level you did not intend.
 5. **Check a few things against the mixer's own screen** before trusting it:
    move a fader here and watch it there, and the other way round; a mute; an
    aux send; an EQ band.
+6. **Phantom power, the first time:** try it on a channel with nothing
+   plugged in, and watch the mixer's own 48 V button follow. Switching it
+   from here has not been tried on a real mixer yet. As at the mixer itself:
+   it puts 48 V on that input, which some microphones (ribbon microphones
+   above all) and other gear do not take well, and switching it either way
+   with the channel open makes a loud pop. Mute the channel first.
 
 If something is off, tap the mixer name at the top left and take a screenshot
 of the Connection panel. For a closer look, start the bridge with
@@ -264,9 +274,9 @@ text is in the page's Connection panel.
   once, and merges rapid moves of the same fader.
 * **Only controls with a known scale can be changed.** The mixer's wire
   values run from 0 to 1; what 0.5 means differs per control and had to be
-  measured. Anything unmeasured (phantom power, compressor mode, EQ band
-  type, the FX engines) is left alone. Phantom power and the playback source
-  are followed for their lights and never written.
+  measured. Anything unmeasured (compressor mode, EQ band type, the FX
+  engines) is left alone. The playback source is followed for its light and
+  never written.
 
 ## What is not known yet
 
@@ -301,7 +311,8 @@ Known so far:
   reported firmware 3.0.9551, 49 channels and 2356 controls, and the
   simulator, written from Touchmix-Revive's notes on that firmware, gave the
   same numbers. (0.1.5 counts 50 and 2427 on both: the 2-track record strip
-  and the switches added below.)
+  and the switches added below. 0.1.6 counts 2443: phantom power on the
+  sixteen inputs.)
 * **A real mixer's settings file holds no surprises.** A file saved with
   `--dump-config` from that TouchMix-16 (5694 parameters in 71 blocks) goes
   through the bridge without one control left out. Every name the page looks
@@ -323,8 +334,14 @@ Known so far:
 * **First notes from going through it against the mixer** (0.1.4, on the
   iPad): the 2-track record fader was missing, the strips showed the pan
   position but could not change it, and the lights of the mixer's own strips
-  were missing. All three are in 0.1.5; none of it has been tried on the
-  iPad yet.
+  were missing. All three are in 0.1.5.
+* **Two of the lights are confirmed** (0.1.5 on the iPad, held against QSC's
+  own app on the same mixer): the PB lights are on the right channels, and
+  the 48 light came on when phantom power was switched on for one channel
+  in QSC's app. So `Control > Phantom` is the right parameter and it reports
+  as a switch. That was the condition for letting the page switch it, which
+  0.1.6 does, behind a second tap. What the mixer makes of a remote writing
+  it has not been seen yet.
 * **`--dump-config` left one device name in the file:** the name of the
   device that last used the mixer's analyser, which sits outside the blocks
   that were blanked. The passwords, network names and serial number were all
@@ -352,15 +369,16 @@ Open points, roughly in order of how much they matter:
 | Question | How to settle it |
 |----------|------------------|
 | Which controls match the real mixer? Faders are reported to track; mutes, pans, sends, EQ, dynamics, groups and the output settings have not been compared | Go through them against the mixer's own screen, in both directions, and note what differs. A file from `--dump-config` shows what the mixer calls each control |
-| New in 0.1.5 and untried on a real mixer: the pan slider on each strip, the 2-Trk Rec fader and cue, and the lights. Does PB light on exactly the channels where the mixer shows playback? Does 48 follow phantom power when it is switched on the mixer? | Compare with the mixer's screen. PB follows the parameter `Source`, which is a reading of its name and of one settings file |
+| New in 0.1.6 and untried on a real mixer: switching phantom power from the page | On a channel with nothing plugged in: tap the switch under "Microphone" twice and see whether the mixer's own 48 V button follows, then the same for off |
+| New in 0.1.5 and not yet reported on from a real mixer: the pan slider on each strip, the 2-Trk Rec fader and cue, the G, C and L lights | Compare with the mixer's screen |
 | On the iPad with 0.1.4: at a-Shell's command line, does Return bring the mixer page back? Does `q` and Return stop the bridge, and can it then be started again without closing a-Shell? Does Ctrl-C do anything now? | Try each during the demo; `tmremote.log` records how a stop came about |
 | On the iPad, does starting it from a Shortcut work as the guide describes? | The steps in the [iPad guide](docs/ipad.md#starting-it-with-one-tap) |
 | When does the mixer's control port change? It has been seen on 42217, 54596 and 51686 | Note the port in the Connection panel over a few power cycles |
-| Is "Filter on" the low-cut and high-cut button of the mixer's screen, on inputs and on outputs? A settings file says so; nobody has pressed it | Toggle it and watch the mixer, and the other way round |
+| "Filter on" is a switch of this page: tap a channel's name, then **EQ**; it is in the "Low cut" card and the "High cut" card. Is it the Low Cut and High Cut button of the mixer's own EQ screen, on inputs and on outputs? A settings file says so; nobody has pressed it | On the mixer, open a channel's EQ and press Low Cut: the page's "Filter on" for that channel should follow. Then tap "Filter on" here and watch the mixer's button |
 | FX returns: the settings file stores Width 0 for all four, where the stereo inputs store 100 | See what the mixer shows for an FX return, and what the page's Width slider does there |
 | Does the mixer echo a change back to the device that sent it, and pass it on to other devices unchanged? | Watch the Connection panel while moving things |
 | Meters: the mixer answers a poll about 10 times a second with a list of numbers, probably levels | Play audio into one channel and read `/api/debug` |
-| Switching phantom power from the page, and other things the page only shows or leaves out (compressor mode, EQ band type, record arm) | Since 0.1.5 the log records what the mixer reports for every parameter, used by the page or not, as it came. So: do the thing on the mixer's own screen with the remote running, and send `tmremote.log`. For phantom power, the first step is to see the 48 light follow the mixer |
+| Things the page only shows or leaves out (the playback source, compressor mode, EQ band type, record arm) | Since 0.1.5 the log records what the mixer reports for every parameter, used by the page or not, as it came. So: do the thing on the mixer's own screen or in QSC's app with the remote running, and send `tmremote.log`. Phantom power went this way: first the light was seen to follow, then the switch was added |
 | Scene recall, FX settings, transport | The same way for a start: do each on the mixer and see what the log heard. Otherwise a capture of the official app doing each |
 | TouchMix-8 | Should work as is (the layout comes from the mixer), untested |
 

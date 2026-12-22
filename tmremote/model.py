@@ -236,6 +236,9 @@ def build(version, params):
             c = {'i': pid, 'l': label}
             if group:
                 c['g'] = group
+            ask = GUARDED.get((_info['kind'], section, name))
+            if ask:
+                c['ask'] = ask
             return c
 
         ch = {'key': info['key'], 'kind': info['kind'], 'group': info['group'], 'label': info['label'],
@@ -316,6 +319,12 @@ def _compact(items):
 # see curves.py.
 BAND = [('BndEnbl', 'Band on'), ('Freq', 'Freq'), ('Gain', 'Gain'), ('Q', 'Q')]
 
+# Switches the page does not change at the first tap: it asks for a second
+# one, with these words on the button. Phantom power puts 48 V on the
+# microphone lines, which some microphones do not survive, and switching it
+# either way with the channel open makes a loud pop.
+GUARDED = {('input', 'Control', 'Phantom'): '48 V'}
+
 
 def _bands(sections, ctl, names):
     """Controls of the EQ bands. Every band repeats the same parameter names,
@@ -351,6 +360,7 @@ def _sections(info, sections, ctl, send_controls):
             ctl('Control', 'Phase', 'Polarity invert'),
             ctl('Control', 'Delay Enable', 'Delay'),
             ctl('Control', 'Delay Time', 'Delay time'),
+            ctl('Control', 'Phantom', 'Phantom power (48 V)', group='Microphone'),
         ])})
         out.append({'title': 'EQ', 'controls': _compact(
             [ctl('EQ', 'FxEnbl', 'EQ in'),
@@ -410,8 +420,9 @@ def _sections(info, sections, ctl, send_controls):
         ])})
         out.append({'title': 'EQ', 'controls': _compact(
             [ctl('EQ', 'FxEnbl', 'EQ in'),
-             ctl('HPF', 'BndEnbl', 'Filter on', group='High-pass'),
-             ctl('HPF', 'Freq', 'Freq', group='High-pass')]
+             # the settings call it HPF; the mixer's own EQ screen says Low Cut here too
+             ctl('HPF', 'BndEnbl', 'Filter on', group='Low cut'),
+             ctl('HPF', 'Freq', 'Freq', group='Low cut')]
             + _bands(sections, ctl, BAND))})
 
     if send_controls:

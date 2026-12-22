@@ -102,6 +102,7 @@
   var pending = {};
   var inflight = false;
   var failures = 0;
+  var once = {};          // controls whose changes are sent once and never tried again (guardedButton)
 
   function send(id, v) {
     if (locked()) return;
@@ -127,9 +128,15 @@
       failures = 0;
       if (!r.ok) resync();              // the bridge refused (mixer offline or no access): show the truth
     }, function () {
-      // the request never arrived: try again, unless a newer value is already waiting
+      // the request never arrived: try again, unless a newer value is already waiting.
+      // Not for a switch that asked twice: that one must not happen later, on its own.
       if (++failures <= 3) {
-        ids.forEach(function (id) { if (!(id in pending)) pending[id] = batch[id]; });
+        var dropped = false;
+        ids.forEach(function (id) {
+          if (once[id]) dropped = true;
+          else if (!(id in pending)) pending[id] = batch[id];
+        });
+        if (dropped) resync();          // show what the mixer has instead
       } else {
         failures = 0;
         resync();
@@ -486,10 +493,53 @@
   function switchRow(c) {
     var row = el('div', 'row sw');
     row.appendChild(el('span', 'lab', c.l));
-    var b = toggleButton('detail', c.i, 'toggle', '');
-    bind('detail', c.i, function (v) { b.textContent = v >= 0.5 ? 'On' : 'Off'; });
+    var b = c.ask ? guardedButton('detail', c.i, c.ask) : toggleButton('detail', c.i, 'toggle', '');
+    if (!c.ask) bind('detail', c.i, function (v) { b.textContent = v >= 0.5 ? 'On' : 'Off'; });
     row.appendChild(b);
     return row;
+  }
+
+  // A switch that takes two taps: the first one only asks ("Tap again: 48 V
+  // on"), and the question goes away by itself after a few seconds, or when
+  // the switch is changed from somewhere else in the meantime. A second tap
+  // right on the heels of the first is one tap that bounced, and is ignored.
+  var ASK_FOR = 4000;
+  var ASK_MIN = 500;
+
+  function guardedButton(group, id, what) {
+    var b = el('button', 'toggle guarded', '');
+    b.type = 'button';
+    once[id] = true;
+    var asking = null;      // the value a second tap would send
+    var asked = 0;
+    var timer = null;
+    function show() {
+      var on = val(id) >= 0.5;
+      b.classList.toggle('on', on);
+      b.classList.toggle('ask', asking !== null);
+      b.textContent = asking === null ? (on ? 'On' : 'Off') : 'Tap again: ' + what + (asking ? ' on' : ' off');
+    }
+    function forget() {
+      asking = null;
+      if (timer) clearTimeout(timer);
+      timer = null;
+    }
+    bind(group, id, function () { forget(); show(); });
+    b.addEventListener('click', function () {
+      if (locked()) return;
+      if (asking === null) {
+        asking = val(id) >= 0.5 ? 0 : 1;
+        asked = Date.now();
+        timer = setTimeout(function () { forget(); show(); }, ASK_FOR);
+        show();
+      } else if (Date.now() - asked >= ASK_MIN) {
+        var v = asking;
+        forget();
+        send(id, v);        // shows the new state through the binding
+        show();
+      }
+    });
+    return b;
   }
 
   function buildSection(sec) {

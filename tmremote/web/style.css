@@ -416,6 +416,8 @@ body.locked .strip .btn, body.locked .toggle, body.locked .nudge { opacity: .55;
 .toggle.mute.on { background: var(--mute); border-color: var(--mute); color: #fff; }
 .ctlBody .toggle.mute { min-width: 60px; padding: 0 8px; }
 .row.sw { justify-content: space-between; }
+.toggle.guarded.on { background: var(--mute); border-color: var(--mute); color: #fff; }
+.toggle.guarded.ask { background: #f2c230; border-color: #f2c230; color: #201800; }
 
 .toggles { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
 .toggles .toggle { min-width: 0; height: 48px; }

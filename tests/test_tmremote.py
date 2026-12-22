@@ -226,7 +226,9 @@ class CurveTest(unittest.TestCase):
 
     def test_unknown_controls_have_no_curve(self):
         # no curve means the bridge will never write it
-        self.assertIsNone(curves.curve_for('input', False, 'Control', 'Phantom'))
+        self.assertIsNone(curves.curve_for('input', False, 'Control', 'Arm'))
+        self.assertEqual(curves.curve_for('input', False, 'Control', 'Phantom'), curves.SWITCH)
+        self.assertIsNone(curves.curve_for('input', True, 'Control', 'Source'))
         self.assertIsNone(curves.curve_for('input', False, 'Comp', 'Mode'))
         self.assertIsNone(curves.curve_for('bus', False, 'Speaker', 'Enable'))
 
@@ -308,8 +310,8 @@ class ModelTest(unittest.TestCase):
                 ('main', 'Main', (('Low cut', 'Lo-Cut'), ('High cut', 'Hi-Cut')), 6),
                 ('aux1', 'Aux 1', (('Low cut', 'Lo-Cut'), ('High cut', 'Hi-Cut')), 6),
                 ('aux7', 'Aux 7/8', (('Low cut', 'Lo-Cut'), ('High cut', 'Hi-Cut')), 6),
-                ('fx1', 'FX 1', (('High-pass', 'HPF'),), 2),
-                ('pb', '2-Trk PB', (('High-pass', 'HPF'),), 2)):
+                ('fx1', 'FX 1', (('Low cut', 'HPF'),), 2),
+                ('pb', '2-Trk PB', (('Low cut', 'HPF'),), 2)):
             controls = [s for s in self.channels[key]['sections'] if s['title'] == 'EQ'][0]['controls']
             for group, section in filters:
                 card = [c for c in controls if c.get('g') == group]
@@ -352,13 +354,32 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(self.built.values[find('In 3', 'Control', 'Phantom')], 1.0)
         self.assertEqual(self.built.values[find('In 4', 'Control', 'Phantom')], 0.0)
 
-    def test_phantom_power_and_playback_are_shown_but_cannot_be_written(self):
-        for top in ('In 1', 'In 16'):
-            for name in ('Phantom', 'Source'):
-                pid = self.demo.find(top, 'Control', name)
-                self.assertIn(pid, self.built.shown)
-                self.assertNotIn(pid, self.built.curves)           # what the bridge writes
-                self.assertNotIn(str(pid), self.built.layout['ctl'])  # what the page can send
+    def test_playback_is_shown_but_cannot_be_written(self):
+        for top in ('In 1', 'In 16', 'Stereo In 17/18'):
+            pid = self.demo.find(top, 'Control', 'Source')
+            self.assertIn(pid, self.built.shown)
+            self.assertNotIn(pid, self.built.curves)           # what the bridge writes
+            self.assertNotIn(str(pid), self.built.layout['ctl'])  # what the page can send
+
+    def test_phantom_power_is_a_switch_the_page_asks_twice_about(self):
+        guarded = []
+        for ch in self.channels.values():
+            for section in ch['sections']:
+                for control in section['controls']:
+                    if 'ask' in control:
+                        guarded.append((ch['key'], section['title'], control.get('g'), control['l'], control['ask']))
+        self.assertEqual(guarded, [('in%d' % n, 'Channel', 'Microphone', 'Phantom power (48 V)', '48 V')
+                                   for n in range(1, 17)])
+        for n in (1, 16):
+            pid = self.demo.find('In %d' % n, 'Control', 'Phantom')
+            self.assertEqual(self.built.curves[pid], curves.SWITCH)
+            self.assertNotIn(pid, self.built.shown)
+            self.assertIn(str(pid), self.built.layout['ctl'])
+            # the strip's light and the switch are the same parameter
+            self.assertEqual([l['i'] for l in self.channels['in%d' % n]['lights'] if l['l'] == '48'], [pid])
+        # it is not on a strip, and nothing else is guarded
+        for ch in self.channels.values():
+            self.assertNotIn(self.demo.find('In 1', 'Control', 'Phantom'), ch['strip'].values())
         # gate and compressor lights use the page's own controls
         self.assertIn(self.demo.find('In 1', 'Gate', 'Enable'), self.built.curves)
         self.assertNotIn(self.demo.find('In 1', 'Gate', 'Enable'), self.built.shown)
@@ -370,9 +391,10 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(sorted(self.channels['mg1']['strip']), ['m'])
 
     def test_unmapped_controls_are_not_exposed(self):
-        phantom = self.demo.find('In 1', 'Control', 'Phantom')
-        self.assertNotIn(phantom, self.built.curves)
-        self.assertNotIn(str(phantom), self.built.layout['ctl'])
+        arm = self.demo.find('In 1', 'Control', 'Arm')
+        self.assertNotIn(arm, self.built.curves)
+        self.assertNotIn(arm, self.built.shown)
+        self.assertNotIn(str(arm), self.built.layout['ctl'])
 
     def test_passwords_never_reach_the_layout(self):
         self.assertIn(b'demo-wifi-secret', self.xml)
@@ -447,7 +469,7 @@ class LinkTest(unittest.TestCase):
         sent = [pid for k, p in self.demo.received if k == P.PARAM_SET for pid, _, _ in P.parse_param_set(p)]
         self.assertEqual(sent, [switch])
 
-    def test_phantom_power_switched_at_the_mixer_shows_and_the_page_cannot_switch_it(self):
+    def test_phantom_power_follows_the_mixer_and_the_page_can_switch_it(self):
         wait_for(lambda: online(self.link))
         phantom = self.demo.find('In 9', 'Control', 'Phantom')
         self.assertEqual([l['i'] for l in self.channel('in9')['lights'] if l['l'] == '48'], [phantom])
@@ -457,15 +479,31 @@ class LinkTest(unittest.TestCase):
         event, data = sub.q.get(timeout=3)
         self.assertEqual((event, json.loads(data)['v']), ('set', {str(phantom): 1.0}))
         self.assertEqual(self.link.debug['unknown_ids'].get(phantom, 0), 0)
-        # asking the bridge to switch it off does nothing at all
+        # off from the page: one entry for that parameter, a plain 0, and nothing else
+        self.link.set([(phantom, 0.0)], 'me')
+        wait_for(lambda: self.demo.value('In 9', 'Control', 'Phantom') == 0, what='phantom power off at the mixer')
+        self.link.set([(phantom, 0.7)], 'me')          # a switch is on or off, whatever was asked for
+        wait_for(lambda: self.demo.value('In 9', 'Control', 'Phantom') == 1, what='phantom power on at the mixer')
+        sent = [(pid, value) for k, p in self.demo.received if k == P.PARAM_SET
+                for pid, _, value in P.parse_param_set(p)]
+        self.assertEqual(sent, [(phantom, 0.0), (phantom, 1.0)])
+        for n in range(1, 17):                         # and no other channel's was touched
+            self.assertEqual(self.demo.value('In %d' % n, 'Control', 'Phantom'),
+                             1 if n in (3, 6, 7, 9, 12) else 0, n)
+
+    def test_the_playback_source_cannot_be_switched_from_the_page(self):
+        wait_for(lambda: online(self.link))
+        source = self.demo.find('In 9', 'Control', 'Source')
+        self.demo.push(source, 1.0)
+        wait_for(lambda: self.link.layout.values[source] == 1.0, what='the light')
         fader = self.channel('in9')['strip']['f']
-        self.link.set([(phantom, 0.0), (fader, 0.5)], 'me')
+        self.link.set([(source, 0.0), (fader, 0.5)], 'me')
         wait_for(lambda: self.link.debug['sets_sent'] >= 1)
         time.sleep(0.1)
         sent = [pid for k, p in self.demo.received if k == P.PARAM_SET for pid, _, _ in P.parse_param_set(p)]
         self.assertEqual(sent, [fader])
-        self.assertEqual(self.demo.value('In 9', 'Control', 'Phantom'), 1.0)
-        self.assertEqual(self.link.layout.values[phantom], 1.0)
+        self.assertEqual(self.demo.value('In 9', 'Control', 'Source'), 1.0)
+        self.assertEqual(self.link.layout.values[source], 1.0)
 
     def test_what_the_mixer_reports_for_an_unused_parameter_reaches_the_log(self):
         wait_for(lambda: online(self.link))
@@ -487,12 +525,12 @@ class LinkTest(unittest.TestCase):
     def test_values_are_clamped_and_unknown_ids_dropped(self):
         wait_for(lambda: online(self.link))
         fader = self.channel('in4')['strip']['f']
-        phantom = self.demo.find('In 4', 'Control', 'Phantom')
-        self.link.set([(fader, 9.0), (phantom, 1.0), (60000, 1.0), (fader + 0, float('nan'))], 'me')
+        arm = self.demo.find('In 4', 'Control', 'Arm')
+        self.link.set([(fader, 9.0), (arm, 1.0), (60000, 1.0), (fader + 0, float('nan'))], 'me')
         wait_for(lambda: self.link.debug['sets_sent'] >= 1)
         time.sleep(0.1)
         self.assertAlmostEqual(self.demo.value('In 4', 'Control', 'Fader'), 12.0, places=3)
-        self.assertEqual(self.demo.value('In 4', 'Control', 'Phantom'), 0)
+        self.assertEqual(self.demo.value('In 4', 'Control', 'Arm'), 0)
         sent = [pid for k, p in self.demo.received if k == P.PARAM_SET for pid, _, _ in P.parse_param_set(p)]
         self.assertEqual(sent, [fader])
 
@@ -607,7 +645,7 @@ class HeardTest(unittest.TestCase):
 
     def test_a_control_of_the_page_is_logged_as_the_mixer_sent_it(self):
         in4 = [c for c in self.link.layout.layout['channels'] if c['key'] == 'in4'][0]
-        mute, phantom = in4['strip']['m'], self.demo.find('In 4', 'Control', 'Phantom')
+        mute, phantom = in4['strip']['m'], self.demo.find('In 4', 'Control', 'Source')
         self.link._incoming([(mute, 0.7)])
         self.assertEqual(self.link.layout.values[mute], 1.0)           # what the page gets: a switch, on
         self.assertEqual(self.told(), ['from the mixer: 1 change to 1 control, ending at %d=0.7' % mute])

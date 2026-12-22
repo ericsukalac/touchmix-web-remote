@@ -63,6 +63,9 @@ Try it out. Nothing here reaches a real mixer.
 * Tap **Aux 1** at the top: the faders turn blue and become the sends to
   that monitor mix. Tap **Main** to go back.
 * Tap a channel's name for its EQ, compressor and the rest.
+* Phantom power is in there too, on the first page, under "Microphone". It
+  takes two taps: after the first the button asks "Tap again: 48 V on".
+  (New in version 0.1.6.)
 
 If that all works, the iPad side is fine. This step has been run on a real
 iPad.
@@ -144,6 +147,14 @@ could set a level nobody intended.
    * move a fader on the iPad and watch it move on the mixer;
    * move one on the mixer and watch the iPad;
    * a mute, an aux send, one EQ band.
+7. **Phantom power (48 V), the first time.** New in version 0.1.6, and
+   switching it from the iPad has not been tried on a real mixer yet. Pick a
+   channel with nothing plugged in, tap its name, and under "Microphone" tap
+   the switch, then tap it again when it says "Tap again: 48 V on". The 48
+   light on the mixer's own screen should come on. Switch it off the same
+   way. As on the mixer itself: mute the channel before switching phantom
+   power, and do not switch it on for a ribbon microphone or for anything
+   that is not meant to get 48 V.
 
 ## While mixing
 
