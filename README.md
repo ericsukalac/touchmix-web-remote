@@ -5,14 +5,17 @@ in a web browser, for when the official iPad app no longer runs on your iPad.
 
 ![The main mix on an iPad-sized screen](docs/screenshots/main-mix.png)
 
-> **Status: connects to a real TouchMix-16 from an iPad; the controls have
-> not been checked one by one yet.** With version 0.1.3 inside a-Shell
+> **Status: connects to a real TouchMix-16 from an iPad; the controls are
+> being checked one by one.** With version 0.1.3 inside a-Shell
 > (December 2026), the bridge found the mixer at once, loaded its settings,
 > and the faders track the mixer. That mixer's settings file has since been
-> held against everything the page assumes, and nothing in it disagrees. That
-> is one mixer and a first look: mutes, sends, EQ, dynamics and the rest are
-> still to be compared with the mixer's own screen. Until they have been,
-> treat a first run as a test, with the amplifiers off. Reports of what
+> held against everything the page assumes, and nothing in it disagrees.
+> Checked against the mixer so far: the faders, the pan sliders, the
+> 2-track record strip, the low-cut and high-cut switches, and the strip
+> lights for phantom power, gate, compressor and playback. That is one mixer: mutes, sends, EQ,
+> dynamics and the rest are still to be compared with the mixer's own
+> screen. Until they have been, treat a first run as a
+> test, with the amplifiers off. Reports of what
 > happens are very welcome. Details:
 > [What is not known yet](#what-is-not-known-yet).
 
@@ -342,6 +345,12 @@ Known so far:
   as a switch. That was the condition for letting the page switch it, which
   0.1.6 does, behind a second tap. What the mixer makes of a remote writing
   it has not been seen yet.
+* **The pan sliders work, and so do the G and C lights and the 2-Trk Rec
+  strip** (reported from the iPad with the real mixer, after 0.1.5).
+* **"Filter on" is the mixer's Low Cut and High Cut button.** Switched on
+  this page, the low and high cut change in QSC's app on the same mixer,
+  and the other way round. So the reading of the settings file above was
+  right: `BndEnbl` is the filter's switch.
 * **`--dump-config` left one device name in the file:** the name of the
   device that last used the mixer's analyser, which sits outside the blocks
   that were blanked. The passwords, network names and serial number were all
@@ -370,11 +379,11 @@ Open points, roughly in order of how much they matter:
 |----------|------------------|
 | Which controls match the real mixer? Faders are reported to track; mutes, pans, sends, EQ, dynamics, groups and the output settings have not been compared | Go through them against the mixer's own screen, in both directions, and note what differs. A file from `--dump-config` shows what the mixer calls each control |
 | New in 0.1.6 and untried on a real mixer: switching phantom power from the page | On a channel with nothing plugged in: tap the switch under "Microphone" twice and see whether the mixer's own 48 V button follows, then the same for off |
-| New in 0.1.5 and not yet reported on from a real mixer: the pan slider on each strip, the 2-Trk Rec fader and cue, the G, C and L lights | Compare with the mixer's screen |
+| New in 0.1.5 and not yet reported on from a real mixer: the L light on the outputs | Switch the limiter of Main or an aux in and out on the mixer and watch the L on that strip |
 | On the iPad with 0.1.4: at a-Shell's command line, does Return bring the mixer page back? Does `q` and Return stop the bridge, and can it then be started again without closing a-Shell? Does Ctrl-C do anything now? | Try each during the demo; `tmremote.log` records how a stop came about |
 | On the iPad, does starting it from a Shortcut work as the guide describes? | The steps in the [iPad guide](docs/ipad.md#starting-it-with-one-tap) |
 | When does the mixer's control port change? It has been seen on 42217, 54596 and 51686 | Note the port in the Connection panel over a few power cycles |
-| "Filter on" is a switch of this page: tap a channel's name, then **EQ**; it is in the "Low cut" card and the "High cut" card. Is it the Low Cut and High Cut button of the mixer's own EQ screen, on inputs and on outputs? A settings file says so; nobody has pressed it | On the mixer, open a channel's EQ and press Low Cut: the page's "Filter on" for that channel should follow. Then tap "Filter on" here and watch the mixer's button |
+| "Filter on" was checked on the real mixer without a note of which channels. It is the same parameter by name on inputs, outputs, FX returns and 2-track playback, so one of each kind would settle it | On an aux output, an FX return and 2-Trk PB: tap a channel's name, then **EQ**, switch "Filter on" in the "Low cut" card and watch the Low Cut button on the mixer's EQ screen, and the other way round |
 | FX returns: the settings file stores Width 0 for all four, where the stereo inputs store 100 | See what the mixer shows for an FX return, and what the page's Width slider does there |
 | Does the mixer echo a change back to the device that sent it, and pass it on to other devices unchanged? | Watch the Connection panel while moving things |
 | Meters: the mixer answers a poll about 10 times a second with a list of numbers, probably levels | Play audio into one channel and read `/api/debug` |

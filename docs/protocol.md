@@ -151,7 +151,9 @@ with firmware 3.0.9551:
 * **Filters have two switches.** Every `Lo-Cut`, `Hi-Cut` and `HPF` effect
   has `FxEnbl` and `BndEnbl`. `FxEnbl` is 1 in all of them. `BndEnbl` is what
   differs between channels, so that is the filter's on/off, and this project
-  never writes `FxEnbl`.
+  never writes `FxEnbl`. Confirmed on a real TouchMix-16: writing `BndEnbl`
+  moves the low-cut and high-cut switch in QSC's own app, and switching it
+  there is reported back as `BndEnbl`.
 * **What the lights of a strip follow.** `Gate > Enable` and `Comp > Enable`
   are the G and C (on outputs L) of the mixer's screen. `Control > Phantom`
   is phantom power. `Control > Source` is taken to be 1 where the channel
