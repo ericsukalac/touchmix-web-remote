@@ -343,8 +343,12 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(lights('in3'), [('48', find('In 3', 'Control', 'Phantom')), ('G', find('In 3', 'Gate', 'Enable')),
                                          ('C', find('In 3', 'Comp', 'Enable')), ('PB', find('In 3', 'Control', 'Source'))])
         self.assertEqual([label for label, _ in lights('st17')], ['G', 'C', 'PB'])    # no phantom power there
-        self.assertEqual(lights('aux1'), [('L', find('Aux 1', 'Comp', 'Enable'))])
-        self.assertEqual(lights('main'), [('L', find('Main', 'Comp', 'Enable'))])
+        self.assertEqual(lights('aux1'), [('L', find('Aux 1', 'Comp', 'Enable')),
+                                          ('AF', find('Aux 1', 'Anti FB', 'FxEnbl'))])
+        self.assertEqual(lights('main'), [('L', find('Main', 'Comp', 'Enable')),
+                                          ('AF', find('Main', 'Anti FB', 'FxEnbl'))])
+        for key in ('aux7', 'aux9'):                   # the stereo auxes have no anti-feedback filters
+            self.assertEqual([label for label, _ in lights(key)], ['L'], key)
         for key in ('fx1', 'pb', 'rec', 'dca1', 'mg1'):
             self.assertEqual(lights(key), [], key)
         # every light has a value from the start
@@ -360,6 +364,23 @@ class ModelTest(unittest.TestCase):
             self.assertIn(pid, self.built.shown)
             self.assertNotIn(pid, self.built.curves)           # what the bridge writes
             self.assertNotIn(str(pid), self.built.layout['ctl'])  # what the page can send
+
+    def test_anti_feedback_is_shown_on_the_outputs_that_have_it_and_cannot_be_written(self):
+        tops = ['Main'] + ['Aux %d' % n for n in range(1, 7)]
+        for top in tops:
+            pid = self.demo.find(top, 'Anti FB', 'FxEnbl')
+            self.assertIn(pid, self.built.shown, top)
+            self.assertEqual(self.built.values[pid], 1.0, top)     # in, as a mixer has it from the start
+            self.assertNotIn(pid, self.built.curves, top)
+            self.assertNotIn(str(pid), self.built.layout['ctl'], top)
+        # nothing else of those filters is used: not their bands, not the wizard's switches
+        anti = [pid for pid, (top, section, name) in self.built.names.items() if section == 'Anti FB']
+        self.assertEqual(len(anti), 7 * 49)
+        self.assertEqual(sorted(set(anti) & (set(self.built.curves) | set(self.built.shown))),
+                         sorted(self.demo.find(top, 'Anti FB', 'FxEnbl') for top in tops))
+        # and the EQ's own switches are still the EQ's
+        eq = [s for s in self.channels['main']['sections'] if s['title'] == 'EQ'][0]['controls']
+        self.assertEqual([c['i'] for c in eq if c['l'] == 'EQ in'], [self.demo.find('Main', 'EQ', 'FxEnbl')])
 
     def test_phantom_power_is_a_switch_the_page_asks_twice_about(self):
         guarded = []
@@ -490,6 +511,24 @@ class LinkTest(unittest.TestCase):
         for n in range(1, 17):                         # and no other channel's was touched
             self.assertEqual(self.demo.value('In %d' % n, 'Control', 'Phantom'),
                              1 if n in (3, 6, 7, 9, 12) else 0, n)
+
+    def test_the_anti_feedback_light_follows_the_mixer_and_the_page_cannot_switch_it(self):
+        wait_for(lambda: online(self.link))
+        switch = self.demo.find('Main', 'Anti FB', 'FxEnbl')
+        self.assertEqual([l['i'] for l in self.channel('main')['lights'] if l['l'] == 'AF'], [switch])
+        sub, first = self.link.subscribe()
+        self.assertEqual(json.loads(first[1])['values'][str(switch)], 1.0)
+        self.demo.push(switch, 0.0)
+        event, data = sub.q.get(timeout=3)
+        self.assertEqual((event, json.loads(data)['v']), ('set', {str(switch): 0.0}))
+        self.assertEqual(self.link.debug['unknown_ids'].get(switch, 0), 0)
+        fader = self.channel('main')['strip']['f']
+        self.link.set([(switch, 1.0), (fader, 0.5)], 'me')
+        wait_for(lambda: self.link.debug['sets_sent'] >= 1)
+        time.sleep(0.1)
+        sent = [pid for k, p in self.demo.received if k == P.PARAM_SET for pid, _, _ in P.parse_param_set(p)]
+        self.assertEqual(sent, [fader])
+        self.assertEqual(self.demo.value('Main', 'Anti FB', 'FxEnbl'), 0.0)
 
     def test_the_playback_source_cannot_be_switched_from_the_page(self):
         wait_for(lambda: online(self.link))

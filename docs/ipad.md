@@ -7,8 +7,8 @@ page on the iPad itself, so the commands can be copied and pasted.
 > (December 2026). Step 4: with version 0.1.3, one real TouchMix-16 was found
 > at once, its settings loaded, and the faders track the mixer. Since then
 > the pan sliders, the 2-track record strip, the low-cut and high-cut
-> switches and the strip lights for phantom power, gate, compressor and
-> playback have been checked against the mixer as well. The other
+> switches and the strip lights for phantom power, gate, compressor,
+> limiter and playback have been checked against the mixer as well. The other
 > controls have not been compared with it one by one yet, and a few things
 > below are marked "untried", among them the keys for getting back to the
 > mixer page and for stopping, new in 0.1.4. If a step does not behave as
@@ -61,7 +61,9 @@ Try it out. Nothing here reaches a real mixer.
   version 0.1.5.)
 * The small lights under that are the ones on the mixer's own strips: 48 for
   phantom power, G for the gate, C for the compressor, PB when the channel
-  plays a recorded track. They only show; nothing happens when you tap them.
+  plays a recorded track. Main and the auxes have L for the limiter and AF
+  for the anti-feedback filters. They only show; nothing happens when you
+  tap them.
 * Tap **MUTE** on a channel.
 * Tap **Aux 1** at the top: the faders turn blue and become the sends to
   that monitor mix. Tap **Main** to go back.

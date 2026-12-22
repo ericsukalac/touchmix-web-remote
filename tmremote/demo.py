@@ -44,6 +44,20 @@ def _eq(freqs):
     return ('EQ', params)
 
 
+ANTI_FB_FREQS = [20, 53.65, 143.94, 386.14, 1035.9, 2779, 7455.2, 20000]
+
+
+def _anti_feedback():
+    """The anti-feedback filters of an output, as a real TouchMix-16 has them
+    when nobody has used them: in, with eight filters that cut nothing."""
+    params = [('Next', 221, 0), ('Reset', 161, 0), ('Simple', 220, 0), ('Rta Channel Select', 33, 1),
+              ('State', 177, 0), ('Pink Level', 41, -30), ('Depth', 20, 80), ('Width', 233, 17.3),
+              ('FxEnbl', 1, 1)]
+    for f in ANTI_FB_FREQS:
+        params += [('BndEnbl', 14, 1), ('Freq', 7, f), ('Gain', 3, 0), ('Q', 8, 12), ('Type', 13, 4)]
+    return ('Anti FB', params)
+
+
 def _comp(with_makeup):
     params = [('Mode', 16, 0), ('Compression', 160, 0), ('Thresh', 26, -10), ('Ratio', 27, 6)]
     if with_makeup:
@@ -86,6 +100,7 @@ def build_blocks(name='Demo TouchMix'):
                      ('Delay Time', 21, 0), ('Delay Enable', 176, 0), ('Name', 165, 0, 'Main L/R')]),
         _comp(False), _eq([80, 250, 800, 2500, 6000, 12000]),
         ('GEQ', [('FxEnbl', 1, 0), ('Deck', 18, 0)] + [(b, 3, 0) for b in GEQ_BANDS]),
+        _anti_feedback(),
         _filter('Hi-Cut', 20000), _filter('Lo-Cut', 20),
     ], _groups())
 
@@ -130,8 +145,9 @@ def build_blocks(name='Demo TouchMix'):
                          ('Delay Enable', 176, 0), ('Pre/Post', 106, 0), ('Name', 165, 0, AUX_NAMES[i])]),
             _comp(False), _eq([80, 250, 800, 2500, 6000, 12000]),
         ]
-        if i < 6:
+        if i < 6:           # the stereo auxes have neither
             effects.append(('GEQ', [('FxEnbl', 1, 0), ('Deck', 18, 0)] + [(b, 3, 0) for b in GEQ_BANDS]))
+            effects.append(_anti_feedback())
         effects += [_filter('Hi-Cut', 20000), _filter('Lo-Cut', 20)]
         add(label, effects, _groups())
 

@@ -154,12 +154,16 @@ class Layout:
 
 # The lights on a channel strip, after the mixer's own: (label, colour class,
 # section, parameter name). A light follows a switch. Where that switch is one
-# of the page's controls the light uses it; phantom power and the playback
-# source are not, so they are watched only.
+# of the page's controls the light uses it; the playback source and the
+# anti-feedback switch are not, so they are watched only.
 LIGHTS = {
     'input': [('48', 'ph', 'Control', 'Phantom'), ('G', 'dyn', 'Gate', 'Enable'),
               ('C', 'dyn', 'Comp', 'Enable'), ('PB', 'pb', 'Control', 'Source')],
-    'bus': [('L', 'dyn', 'Comp', 'Enable')],
+    # AF: QSC's manual has it as "the Anti-feedback Filter is engaged", and the
+    # screen of those filters has one "Filters In/Out" button. That is taken to
+    # be FxEnbl of the block, as with the EQ. Not seen on a mixer yet: in the
+    # one settings file there is, it is on in every output.
+    'bus': [('L', 'dyn', 'Comp', 'Enable'), ('AF', 'dyn', 'Anti FB', 'FxEnbl')],
 }
 
 

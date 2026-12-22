@@ -12,7 +12,7 @@ in a web browser, for when the official iPad app no longer runs on your iPad.
 > held against everything the page assumes, and nothing in it disagrees.
 > Checked against the mixer so far: the faders, the pan sliders, the
 > 2-track record strip, the low-cut and high-cut switches, and the strip
-> lights for phantom power, gate, compressor and playback. That is one mixer: mutes, sends, EQ,
+> lights for phantom power, gate, compressor, limiter and playback. That is one mixer: mutes, sends, EQ,
 > dynamics and the rest are still to be compared with the mixer's own
 > screen. Until they have been, treat a first run as a
 > test, with the amplifiers off. Reports of what
@@ -99,8 +99,8 @@ It also fits a phone held sideways:
   right.
 * **The mixer's own strip lights:** 48 (phantom power), G (gate in), C
   (compressor in) and PB (the channel plays a recorded track) on the inputs,
-  L (limiter in) on the outputs. Playback is shown only: the page cannot
-  switch it.
+  L (limiter in) and AF (anti-feedback filters in) on the outputs. Playback
+  and anti-feedback are shown only: the page cannot switch them.
 * **Aux and FX mixes (sends on faders):** pick Aux 1–6, 7/8, 9/10 or FX 1–4 at
   the top and the faders become the sends to that mix, in blue, with the send
   mutes. The master on the right is that aux.
@@ -346,7 +346,17 @@ Known so far:
   0.1.6 does, behind a second tap. What the mixer makes of a remote writing
   it has not been seen yet.
 * **The pan sliders work, and so do the G and C lights and the 2-Trk Rec
-  strip** (reported from the iPad with the real mixer, after 0.1.5).
+  strip** (reported from the iPad with the real mixer, after 0.1.5). The L
+  light on Main works too.
+* **An AF light was asked for,** for anti-feedback on the Main strip, as the
+  mixer has it. It is there since 0.1.7, on Main and Aux 1–6 (the stereo
+  auxes have no anti-feedback filters). What it follows is a reading, not
+  something seen: QSC's manual calls AF "the Anti-feedback Filter is
+  engaged", the screen of those filters has one "Filters In/Out" button,
+  and the settings have one switch for the whole block, `Anti FB > FxEnbl`.
+  In the settings file of that mixer this switch is on in Main and in all
+  six auxes, with no filter cutting anything, so the page shows AF lit on
+  all seven. If the mixer does not, the light follows the wrong thing.
 * **"Filter on" is the mixer's Low Cut and High Cut button.** Switched on
   this page, the low and high cut change in QSC's app on the same mixer,
   and the other way round. So the reading of the settings file above was
@@ -379,7 +389,8 @@ Open points, roughly in order of how much they matter:
 |----------|------------------|
 | Which controls match the real mixer? Faders are reported to track; mutes, pans, sends, EQ, dynamics, groups and the output settings have not been compared | Go through them against the mixer's own screen, in both directions, and note what differs. A file from `--dump-config` shows what the mixer calls each control |
 | New in 0.1.6 and untried on a real mixer: switching phantom power from the page | On a channel with nothing plugged in: tap the switch under "Microphone" twice and see whether the mixer's own 48 V button follows, then the same for off |
-| New in 0.1.5 and not yet reported on from a real mixer: the L light on the outputs | Switch the limiter of Main or an aux in and out on the mixer and watch the L on that strip |
+| New in 0.1.7 and untried on a real mixer: the AF light on Main and Aux 1–6. Is it lit exactly where the mixer's own AF is? | On the mixer, select Main, open Anti-Feedback and press Filters In/Out: the AF on the page's Main strip should go out and come back. If it does not follow, `tmremote.log` from that session names the setting that changed |
+| The L light on the aux outputs has not been reported on (on Main it works) | Switch the limiter of an aux in and out on the mixer and watch the L on that strip |
 | On the iPad with 0.1.4: at a-Shell's command line, does Return bring the mixer page back? Does `q` and Return stop the bridge, and can it then be started again without closing a-Shell? Does Ctrl-C do anything now? | Try each during the demo; `tmremote.log` records how a stop came about |
 | On the iPad, does starting it from a Shortcut work as the guide describes? | The steps in the [iPad guide](docs/ipad.md#starting-it-with-one-tap) |
 | When does the mixer's control port change? It has been seen on 42217, 54596 and 51686 | Note the port in the Connection panel over a few power cycles |

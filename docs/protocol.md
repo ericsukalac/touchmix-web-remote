@@ -165,6 +165,14 @@ with firmware 3.0.9551:
   0.1.6, as a switch (0 or 1), which has not been tried on a real mixer.
   The exact wire value the mixer reports for "on" has not been read from a
   log; anything from 0.5 counts as on.
+* **Anti-feedback.** `Anti FB` (Main and Aux 1 to 6) has 49 parameters:
+  `Next`, `Reset`, `Simple`, `Rta Channel Select`, `State`, `Pink Level`,
+  `Depth`, `Width`, then `FxEnbl` and eight filters of `BndEnbl`, `Freq`,
+  `Gain`, `Q`, `Type`. This project takes `FxEnbl` for the "Filters In/Out"
+  button of that screen and shows it as the AF light of the strip. That is
+  a guess from the names. The file cannot settle it: `FxEnbl` is 1 in every
+  effect that has one (`EQ`, `GEQ`, `Anti FB`, `Room Wizard`, the filters),
+  and the seven `Anti FB` blocks are alike, all filters at 0 dB.
 * A channel's `Mute` carries two more attributes, `AssignMask` and
   `MasterMask`. In that file `AssignMask` repeats the channel's group
   assignments on all 32 channels that have any: bits 0 to 8 for `Mute Asn1`
