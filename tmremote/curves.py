@@ -4,6 +4,10 @@ Every range below comes from the measurements published in Touchmix-Revive
 (docs/PROTOCOL.md, "Value scaling"), taken on a TouchMix-16 with firmware
 3.0.9551. Entries marked "inferred" were not measured on that channel type;
 they share a parameter type code with a control that was.
+
+A settings file from a second TouchMix-16 (same firmware) has every stored
+value inside these ranges. That is no proof of a range, only no evidence
+against one.
 """
 import math
 
@@ -89,6 +93,12 @@ THRESH = Curve('lin', -60, 0, 'dB')
 
 # (section, name) -> curve. A name ending in '*' matches by prefix; '#' matches
 # a name that starts with a digit (the graphic EQ band sliders).
+#
+# A filter block (Lo-Cut, Hi-Cut, HPF) has two switches, FxEnbl and BndEnbl.
+# In a real mixer's settings FxEnbl is on in every filter of every channel,
+# also where the filter is plainly not in effect (a 120 Hz low cut on Main);
+# BndEnbl is the one that differs between channels. So BndEnbl is taken as the
+# filter's on/off, and FxEnbl has no curve: it is never written.
 _COMMON = {
     ('Control', 'Fader'): FADER,
     ('Control', 'Mute'): SWITCH,
@@ -96,6 +106,7 @@ _COMMON = {
     ('Control', 'DCA Asn*'): SWITCH,
     ('Control', 'Mute Asn*'): SWITCH,
     ('EQ', 'FxEnbl'): SWITCH,
+    ('EQ', 'BndEnbl'): SWITCH,                            # measured on inputs; inferred elsewhere
     ('EQ', 'Freq'): EQ_FREQ,
     ('EQ', 'Gain'): EQ_GAIN,
     ('EQ', 'Q'): EQ_Q,
@@ -116,8 +127,6 @@ _INPUT.update({
     ('Control', 'Phase'): SWITCH,
     ('Control', 'Delay Time'): DELAY,
     ('Control', 'Delay Enable'): SWITCH,
-    ('EQ', 'BndEnbl'): SWITCH,
-    ('Lo-Cut', 'FxEnbl'): SWITCH,
     ('Lo-Cut', 'BndEnbl'): SWITCH,
     ('Lo-Cut', 'Freq'): LOW_CUT,
     ('Hi-Cut', 'BndEnbl'): SWITCH,
@@ -146,7 +155,9 @@ _STEREO = {
 _BUS = {                                                  # Main and the aux outputs
     ('Control', 'Gain'): Curve('lin', -10, 20, 'dB'),
     ('Control', 'Delay Time'): DELAY,
+    ('Lo-Cut', 'BndEnbl'): SWITCH,                        # inferred: same type code as on inputs
     ('Lo-Cut', 'Freq'): LOW_CUT,
+    ('Hi-Cut', 'BndEnbl'): SWITCH,                        # inferred
     ('Hi-Cut', 'Freq'): Curve('exp', 50, 20000, 'Hz'),   # wider than on inputs
     ('Comp', 'Enable'): SWITCH,
     ('Comp', 'Thresh'): THRESH,
@@ -162,16 +173,20 @@ _FX = {                                                   # FX returns
     ('Control', 'AuxSend*'): FADER,                       # inferred: same type code as input sends
     ('Control', 'AuxMute*'): SWITCH,                      # inferred
     ('Control', 'AuxBalance*'): PAN,
+    ('HPF', 'BndEnbl'): SWITCH,                           # inferred
     ('HPF', 'Freq'): LOW_CUT,
 }
 
 _PLAYBACK = dict(_SENDS)                                  # sends inferred, as on FX returns
 _PLAYBACK.update({
     ('Control', 'Digital Trim'): Curve('lin', -12, 0, 'dB'),
+    ('HPF', 'BndEnbl'): SWITCH,                           # inferred
     ('HPF', 'Freq'): LOW_CUT,
 })
 
-_TABLES = {'input': _INPUT, 'bus': _BUS, 'fx': _FX, 'pb': _PLAYBACK, 'dca': {}, 'mutegroup': {}}
+# 'rec' is the 2-track record channel: a fader and a cue button, both inferred
+# from their type codes, which are those of every other fader and cue button.
+_TABLES = {'input': _INPUT, 'bus': _BUS, 'fx': _FX, 'pb': _PLAYBACK, 'rec': {}, 'dca': {}, 'mutegroup': {}}
 
 
 def _lookup(table, section, name):
@@ -193,6 +208,8 @@ def curve_for(kind, stereo, section, name):
         return SWITCH if (section, name) == ('Control', 'Mute') else None
     if kind == 'dca':
         return {('Control', 'Fader'): FADER, ('Control', 'Mute'): SWITCH}.get((section, name))
+    if kind == 'rec':
+        return {('Control', 'Fader'): FADER, ('Control', 'Solo'): SWITCH}.get((section, name))
     if stereo:
         hit = _lookup(_STEREO, section, name)
         if hit:

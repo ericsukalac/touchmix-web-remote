@@ -151,7 +151,7 @@
   /* Dragging moves a control relative to where it was: touching a fader
    * never makes it jump. A few pixels of movement are needed before it
    * engages, which also lets a sideways swipe scroll the strips instead. */
-  function attachDrag(node, id, vertical, travel) {
+  function attachDrag(node, id, vertical, travel, shape) {
     var drag = null;
 
     node.addEventListener('pointerdown', function (e) {
@@ -174,7 +174,10 @@
         node.classList.add('drag');
       }
       var range = travel();
-      if (range > 0) send(id, clamp(drag.v + d / range));
+      if (range > 0) {
+        var v = clamp(drag.v + d / range);
+        send(id, shape ? shape(v) : v);
+      }
       e.preventDefault();
     });
 
@@ -235,6 +238,27 @@
     return list[0] || { key: 'main', kind: 'main', label: 'Main' };
   }
 
+  /* The pan slider of a strip. It is small, so a finger has to travel twice
+   * its width for the whole range, and it catches at the centre. */
+  function buildPan(group, id) {
+    var pan = el('div', 'pan has');
+    var out = el('span', 'pv');
+    var track = el('div', 'track');
+    track.appendChild(el('div', 'mid'));
+    var dot = el('div', 'dot');
+    track.appendChild(dot);
+    pan.appendChild(out);
+    pan.appendChild(track);
+    var curve = curveOf(id);
+    bind(group, id, function (v) {
+      pan.style.setProperty('--v', v);
+      out.textContent = fmt(curve, v);
+    });
+    attachDrag(pan, id, false, function () { return 2 * (track.clientWidth - dot.offsetWidth); },
+               function (v) { return Math.abs(v - 0.5) < 0.02 ? 0.5 : v; });
+    return pan;
+  }
+
   /* ids: {f: fader, m: mute, s: cue, p: pan}; any may be missing. */
   function buildStrip(group, ch, ids, opts) {
     opts = opts || {};
@@ -253,13 +277,19 @@
     strip.appendChild(name);
 
     if (ids.p != null) {
-      var pan = el('div', 'pan');
-      var pc = curveOf(ids.p);
-      bind(group, ids.p, function (v) { pan.textContent = fmt(pc, v); });
-      strip.appendChild(pan);
+      strip.appendChild(buildPan(group, ids.p));
     } else if (!opts.compact) {
       strip.appendChild(el('div', 'pan'));
     }
+
+    // The mixer's own strip lights: phantom power, gate, compressor, playback.
+    var lights = el('div', 'lights');
+    (ch.lights || []).forEach(function (light) {
+      var lamp = el('span', 'lamp ' + light.c, light.l);
+      bind(group, light.i, function (v) { lamp.classList.toggle('on', v >= 0.5); });
+      lights.appendChild(lamp);
+    });
+    strip.appendChild(lights);
 
     strip.appendChild(ids.s != null ? toggleButton(group, ids.s, 'btn cue', 'CUE') : el('div', 'btn none'));
     if (ids.m != null) {
@@ -283,7 +313,7 @@
     if (mix.kind === 'main') return ch.strip;
     var send = ch.sends && ch.sends[mix.key];
     if (!send) return null;
-    return { f: send.l, m: send.m, s: ch.strip.s };
+    return { f: send.l, m: send.m, s: ch.strip.s };      // no pan: a send has none
   }
 
   function renderStrips() {

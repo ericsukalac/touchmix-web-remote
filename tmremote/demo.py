@@ -30,8 +30,10 @@ AUX_NAMES = ['Wedge 1', 'Wedge 2', 'Wedge 3', 'Drum Mon', '', '', 'IEM Lead', 'I
 FX_NAMES = ['Lush Reverb', 'Dense Reverb', 'Delay', 'Chorus']
 
 
-def _filter(name, freq):
-    return (name, [('FxEnbl', 1, 1), ('BndEnbl', 14, 0), ('Freq', 7, freq), ('Gain', 3, 0),
+def _filter(name, freq, on=0):
+    """A filter block. As on the real mixer, FxEnbl is on in every one of
+    them; BndEnbl is the filter's switch."""
+    return (name, [('FxEnbl', 1, 1), ('BndEnbl', 14, on), ('Freq', 7, freq), ('Gain', 3, 0),
                    ('Q', 8, 0.7), ('Type', 13, 0)])
 
 
@@ -98,9 +100,11 @@ def build_blocks(name='Demo TouchMix'):
         add('In %d' % n, [
             ('Control', [('Fader', 41, INPUT_FADERS[n - 1]), ('Mute', 2, 1 if n == 16 else 0), ('Phase', 9, 0),
                          ('Pan', 4, {6: -60, 7: 60, 9: -30, 10: 30}.get(n, 0)), ('Solo', 31, 0),
-                         ('Link', 97, 0), ('Phantom', 100, 0), ('Name', 165, 0, INPUT_NAMES[n - 1]),
+                         ('Link', 97, 0), ('Source', 12, 0), ('Tracking', 98, 0), ('Arm', 99, 0),
+                         ('Phantom', 100, 1 if n in (3, 6, 7, 12) else 0),
+                         ('Name', 165, 0, INPUT_NAMES[n - 1]),
                          ('Trim', 104, 0), ('Delay Time', 21, 0), ('Delay Enable', 176, 0)]),
-            _filter('Hi-Cut', 20000), _filter('Lo-Cut', 100 if n > 8 else 40),
+            _filter('Hi-Cut', 20000), _filter('Lo-Cut', 100 if n > 8 else 40, on=1 if 8 < n < 16 else 0),
             ('Gate', [('Enable', 1, 1 if n in (1, 2, 4, 5) else 0), ('Thresh', 26, -40), ('Attack', 24, 1),
                       ('Release', 25, 200), ('Hold', 94, 50), ('Attenuation', 95, 40), ('Ratio', 27, 10)]),
             _comp(True), _eq([80, 400, 2000, 6000]),
@@ -110,7 +114,8 @@ def build_blocks(name='Demo TouchMix'):
     for a, b in ((17, 18), (19, 20)):
         add('Stereo In %d/%d' % (a, b), [
             ('Control', [('Fader', 41, -55), ('Mute', 2, 0), ('Width', 4, 100), ('Solo', 31, 0),
-                         ('Trim', 104, 0), ('Is stereo', 107, 1), ('Name', 165, 0, 'Laptop' if a == 17 else ''),
+                         ('Trim', 104, 0), ('Source', 12, 0), ('Tracking', 98, 0), ('Arm', 99, 0),
+                         ('Is stereo', 107, 1), ('Name', 165, 0, 'Laptop' if a == 17 else ''),
                          ('Delay Time', 21, 0), ('Delay Enable', 176, 0)]),
             _filter('Lo-Cut', 20), _filter('Hi-Cut', 20000),
             ('Gate', [('Enable', 1, 0), ('Thresh', 26, -40), ('Attack', 24, 1), ('Release', 25, 200),
@@ -143,12 +148,18 @@ def build_blocks(name='Demo TouchMix'):
         _filter('HPF', 20), _eq([200, 4000]),
     ], _sends(200) + _groups())
 
+    add('2-Trk Rec', [('Control', [('Fader', 41, 0), ('Solo', 31, 0), ('2-Track Record Source', 33, 0),
+                                   ('2-Track Arm', 99, 0), ('2-Track pre/post', 106, 1), ('Is stereo', 107, 1)])])
+
     for n in range(1, 9):
         add('DCA %d' % n, [('Control', [('Fader', 41, 0), ('Mute', 2, 0),
                                         ('Name', 165, 0, {1: 'Drums', 2: 'Vocals'}.get(n, ''))])])
     for n in range(1, 9):
         add('Mute %d' % n, [('Control', [('Mute', 2, 0), ('Name', 165, 0, 'Band' if n == 1 else '')])])
     add('FX Mute', [('Control', [('Mute', 2, 0), ('Name', 165, 0, '')])])
+    # The analyser block names the device that used it last: a device name
+    # outside the global, security and access blocks.
+    add('Rta Local', [('Control', [('Enable', 1, 0), ('Used by device', 205, 0, 'Demo-Tablet')])])
     return blocks
 
 
@@ -315,8 +326,13 @@ class DemoMixer:
             p['value'] = struct.unpack('<f', struct.pack('<f', p['curve'].from_norm(value)))[0]
 
     def push(self, index, value, tag=0x45EF):
-        """Move a control as if someone touched the mixer itself."""
+        """Move a control as if someone touched the mixer itself. That also
+        works for what no client can change, such as phantom power."""
         self.apply(index, value)
+        with self.lock:
+            p = self.params.get(index)
+            if p is not None and p['curve'] is None:
+                p['value'] = value
         msg = P.frame(P.PARAM_SET, struct.pack('<IHHHf', 1, 8, index, tag, value))
         for c in list(self.clients):
             try:

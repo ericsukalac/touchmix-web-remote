@@ -5,6 +5,7 @@ so they need no hardware:
 """
 import http.client
 import json
+import logging
 import os
 import re
 import signal
@@ -229,6 +230,18 @@ class CurveTest(unittest.TestCase):
         self.assertIsNone(curves.curve_for('input', False, 'Comp', 'Mode'))
         self.assertIsNone(curves.curve_for('bus', False, 'Speaker', 'Enable'))
 
+    def test_a_filter_has_one_switch(self):
+        # In a real mixer's settings FxEnbl is on in every filter, used or not;
+        # BndEnbl is the filter's on/off. FxEnbl has no curve, so it is never written.
+        for kind, section in (('input', 'Lo-Cut'), ('input', 'Hi-Cut'), ('bus', 'Lo-Cut'), ('bus', 'Hi-Cut'),
+                              ('fx', 'HPF'), ('pb', 'HPF')):
+            self.assertIs(curves.curve_for(kind, False, section, 'BndEnbl'), curves.SWITCH, (kind, section))
+            self.assertIsNone(curves.curve_for(kind, False, section, 'FxEnbl'), (kind, section))
+        for kind in ('input', 'bus', 'fx', 'pb'):
+            self.assertIs(curves.curve_for(kind, False, 'EQ', 'BndEnbl'), curves.SWITCH, kind)
+            self.assertIs(curves.curve_for(kind, False, 'EQ', 'FxEnbl'), curves.SWITCH, kind)    # "EQ in"
+        self.assertIsNone(curves.curve_for('dca', False, 'EQ', 'BndEnbl'))
+
     def test_clean_rejects_nan(self):
         with self.assertRaises(ValueError):
             curves.FADER.clean(float('nan'))
@@ -288,6 +301,69 @@ class ModelTest(unittest.TestCase):
         bus_eq = [s for s in self.channels['main']['sections'] if s['title'] == 'EQ'][0]
         self.assertEqual(len([c for c in bus_eq['controls'] if c['l'] == 'Gain']), 6)
 
+    def test_filters_and_bands_can_be_switched_on_every_kind_of_channel(self):
+        for key, top, filters, bands in (
+                ('in1', 'In 1', (('Low cut', 'Lo-Cut'), ('High cut', 'Hi-Cut')), 4),
+                ('st17', 'Stereo In 17/18', (('Low cut', 'Lo-Cut'), ('High cut', 'Hi-Cut')), 4),
+                ('main', 'Main', (('Low cut', 'Lo-Cut'), ('High cut', 'Hi-Cut')), 6),
+                ('aux1', 'Aux 1', (('Low cut', 'Lo-Cut'), ('High cut', 'Hi-Cut')), 6),
+                ('aux7', 'Aux 7/8', (('Low cut', 'Lo-Cut'), ('High cut', 'Hi-Cut')), 6),
+                ('fx1', 'FX 1', (('High-pass', 'HPF'),), 2),
+                ('pb', '2-Trk PB', (('High-pass', 'HPF'),), 2)):
+            controls = [s for s in self.channels[key]['sections'] if s['title'] == 'EQ'][0]['controls']
+            for group, section in filters:
+                card = [c for c in controls if c.get('g') == group]
+                self.assertEqual([c['l'] for c in card], ['Filter on', 'Freq'], (key, group))
+                self.assertEqual(card[0]['i'], self.demo.find(top, section, 'BndEnbl'), (key, group))
+                self.assertEqual(card[1]['i'], self.demo.find(top, section, 'Freq'), (key, group))
+                # the block's other switch is not offered, so it cannot be written
+                self.assertNotIn(self.demo.find(top, section, 'FxEnbl'), self.built.curves, (key, group))
+            on = [c['i'] for c in controls if c['l'] == 'Band on']
+            self.assertEqual(on, [self.demo.find(top, 'EQ', 'BndEnbl', n) for n in range(bands)], key)
+
+    def test_two_track_record_is_a_fader_and_a_cue_button(self):
+        keys = list(self.channels)
+        self.assertEqual(keys[keys.index('pb') + 1], 'rec')
+        rec = self.channels['rec']
+        self.assertEqual((rec['label'], rec['group'], rec['sections'], rec['sends']), ('2-Trk Rec', 'st', [], {}))
+        self.assertEqual(rec['strip'], {'f': self.demo.find('2-Trk Rec', 'Control', 'Fader'),
+                                        's': self.demo.find('2-Trk Rec', 'Control', 'Solo')})
+        # its recording controls are not understood, so they are not offered
+        for name in ('2-Track Arm', '2-Track Record Source', '2-Track pre/post'):
+            pid = self.demo.find('2-Trk Rec', 'Control', name)
+            self.assertNotIn(pid, self.built.curves)
+            self.assertNotIn(pid, self.built.shown)
+
+    def test_strip_lights_follow_the_mixers_own(self):
+        def lights(key):
+            return [(light['l'], light['i']) for light in self.channels[key]['lights']]
+        find = self.demo.find
+        self.assertEqual(lights('in3'), [('48', find('In 3', 'Control', 'Phantom')), ('G', find('In 3', 'Gate', 'Enable')),
+                                         ('C', find('In 3', 'Comp', 'Enable')), ('PB', find('In 3', 'Control', 'Source'))])
+        self.assertEqual([label for label, _ in lights('st17')], ['G', 'C', 'PB'])    # no phantom power there
+        self.assertEqual(lights('aux1'), [('L', find('Aux 1', 'Comp', 'Enable'))])
+        self.assertEqual(lights('main'), [('L', find('Main', 'Comp', 'Enable'))])
+        for key in ('fx1', 'pb', 'rec', 'dca1', 'mg1'):
+            self.assertEqual(lights(key), [], key)
+        # every light has a value from the start
+        for ch in self.channels.values():
+            for light in ch['lights']:
+                self.assertIn(self.built.values[light['i']], (0.0, 1.0))
+        self.assertEqual(self.built.values[find('In 3', 'Control', 'Phantom')], 1.0)
+        self.assertEqual(self.built.values[find('In 4', 'Control', 'Phantom')], 0.0)
+
+    def test_phantom_power_and_playback_are_shown_but_cannot_be_written(self):
+        for top in ('In 1', 'In 16'):
+            for name in ('Phantom', 'Source'):
+                pid = self.demo.find(top, 'Control', name)
+                self.assertIn(pid, self.built.shown)
+                self.assertNotIn(pid, self.built.curves)           # what the bridge writes
+                self.assertNotIn(str(pid), self.built.layout['ctl'])  # what the page can send
+        # gate and compressor lights use the page's own controls
+        self.assertIn(self.demo.find('In 1', 'Gate', 'Enable'), self.built.curves)
+        self.assertNotIn(self.demo.find('In 1', 'Gate', 'Enable'), self.built.shown)
+        self.assertFalse(set(self.built.shown) & set(self.built.curves))
+
     def test_main_has_no_cue_and_dca_is_fader_and_mute(self):
         self.assertNotIn('s', self.channels['main']['strip'])
         self.assertEqual(sorted(self.channels['dca1']['strip']), ['f', 'm'])
@@ -309,6 +385,8 @@ class ModelTest(unittest.TestCase):
         self.assertNotIn(b'demo-wifi-secret', dumped)
         self.assertNotIn(b'demo-secret', dumped)
         self.assertNotIn(b'DEMO0000', dumped)        # serial number: global block text is removed wholesale
+        self.assertIn(b'Demo-Tablet', self.xml)      # a device name outside the private blocks,
+        self.assertNotIn(b'Demo-Tablet', dumped)     # as in a real mixer's config
         self.assertIn(b'Vox Lead', dumped)
         self.assertEqual(len(model.parse_config(dumped)[1]), len(model.parse_config(self.xml)[1]))
 
@@ -356,6 +434,55 @@ class LinkTest(unittest.TestCase):
         self.assertEqual(self.link.set([(strip['f'], 0.7512), (strip['m'], 1)], 'me'), 'ok')
         wait_for(lambda: self.demo.value('In 4', 'Control', 'Mute') == 1, what='mute at the mixer')
         self.assertAlmostEqual(self.demo.value('In 4', 'Control', 'Fader'), 0.0, places=2)
+
+    def test_an_output_filter_is_switched_on_and_its_other_switch_is_left_alone(self):
+        wait_for(lambda: online(self.link))
+        eq = [s for s in self.channel('aux2')['sections'] if s['title'] == 'EQ'][0]['controls']
+        switch = [c['i'] for c in eq if c.get('g') == 'High cut' and c['l'] == 'Filter on'][0]
+        other = self.demo.find('Aux 2', 'Hi-Cut', 'FxEnbl')
+        self.assertEqual(self.demo.value('Aux 2', 'Hi-Cut', 'BndEnbl'), 0)
+        self.link.set([(switch, 1), (other, 0)], 'me')
+        wait_for(lambda: self.demo.value('Aux 2', 'Hi-Cut', 'BndEnbl') == 1, what='high cut on at the mixer')
+        self.assertEqual(self.demo.value('Aux 2', 'Hi-Cut', 'FxEnbl'), 1)
+        sent = [pid for k, p in self.demo.received if k == P.PARAM_SET for pid, _, _ in P.parse_param_set(p)]
+        self.assertEqual(sent, [switch])
+
+    def test_phantom_power_switched_at_the_mixer_shows_and_the_page_cannot_switch_it(self):
+        wait_for(lambda: online(self.link))
+        phantom = self.demo.find('In 9', 'Control', 'Phantom')
+        self.assertEqual([l['i'] for l in self.channel('in9')['lights'] if l['l'] == '48'], [phantom])
+        sub, first = self.link.subscribe()
+        self.assertEqual(json.loads(first[1])['values'][str(phantom)], 0.0)
+        self.demo.push(phantom, 1.0)
+        event, data = sub.q.get(timeout=3)
+        self.assertEqual((event, json.loads(data)['v']), ('set', {str(phantom): 1.0}))
+        self.assertEqual(self.link.debug['unknown_ids'].get(phantom, 0), 0)
+        # asking the bridge to switch it off does nothing at all
+        fader = self.channel('in9')['strip']['f']
+        self.link.set([(phantom, 0.0), (fader, 0.5)], 'me')
+        wait_for(lambda: self.link.debug['sets_sent'] >= 1)
+        time.sleep(0.1)
+        sent = [pid for k, p in self.demo.received if k == P.PARAM_SET for pid, _, _ in P.parse_param_set(p)]
+        self.assertEqual(sent, [fader])
+        self.assertEqual(self.demo.value('In 9', 'Control', 'Phantom'), 1.0)
+        self.assertEqual(self.link.layout.values[phantom], 1.0)
+
+    def test_what_the_mixer_reports_for_an_unused_parameter_reaches_the_log(self):
+        wait_for(lambda: online(self.link))
+        mode = self.demo.find('In 2', 'Comp', 'Mode')
+        with self.assertLogs('tmremote', level='DEBUG') as logs:
+            self.demo.push(mode, 0.5)
+            wait_for(lambda: any('heard from the mixer' in r.getMessage() for r in logs.records), timeout=6,
+                     what='the line in the log')
+        line = [r.getMessage() for r in logs.records if 'heard from the mixer' in r.getMessage()][0]
+        self.assertEqual(line, 'heard from the mixer, not used by the page: %d In 2 > Comp > Mode = 0.5' % mode)
+
+    def test_two_track_record_fader_reaches_the_mixer(self):
+        wait_for(lambda: online(self.link))
+        strip = self.channel('rec')['strip']
+        self.link.set([(strip['f'], 0.7512), (strip['s'], 1)], 'me')
+        wait_for(lambda: self.demo.value('2-Trk Rec', 'Control', 'Solo') == 1, what='cue at the mixer')
+        self.assertAlmostEqual(self.demo.value('2-Trk Rec', 'Control', 'Fader'), 0.0, places=2)
 
     def test_values_are_clamped_and_unknown_ids_dropped(self):
         wait_for(lambda: online(self.link))
@@ -443,6 +570,89 @@ class LinkTest(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual([k for k, _ in self.demo.received if k == P.PARAM_SET], [])
         self.assertEqual(self.demo.value('In 5', 'Control', 'Fader'), -8)
+
+
+class HeardTest(unittest.TestCase):
+    """The log gets what the mixer reports as it came, and for parameters the
+    page does not use also their names: that is how a new control is worked out."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.demo = DemoMixer()
+        cls.xml = cls.demo.config_xml()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.demo.close()
+
+    def setUp(self):
+        self.link = MixerLink(host='127.0.0.1', port=1, client_name='Test-Client')     # never started
+        self.link.layout = model.build(*model.parse_config(self.xml))
+
+    def told(self):
+        with self.assertLogs('tmremote', level='DEBUG') as logs:
+            self.link._tell_changes()
+            logging.getLogger('tmremote').debug('end')       # assertLogs fails when nothing was logged
+        return [record.getMessage() for record in logs.records][:-1]
+
+    def test_an_unused_parameter_is_logged_by_name_with_its_values_in_order(self):
+        mode = self.demo.find('In 2', 'Comp', 'Mode')
+        self.assertNotIn(mode, self.link.layout.curves)
+        self.link._incoming([(mode, 0.25), (mode, 0.25), (mode, 0.5)])
+        self.assertEqual(self.told(), ['heard from the mixer, not used by the page: '
+                                       '%d In 2 > Comp > Mode = 0.25 -> 0.5' % mode])
+        self.assertEqual(self.told(), [])                    # told once
+        self.assertEqual(self.link.debug['unknown_ids'][mode], 3)
+        self.assertNotIn(mode, self.link.layout.values)      # and still not something the page gets
+
+    def test_a_control_of_the_page_is_logged_as_the_mixer_sent_it(self):
+        in4 = [c for c in self.link.layout.layout['channels'] if c['key'] == 'in4'][0]
+        mute, phantom = in4['strip']['m'], self.demo.find('In 4', 'Control', 'Phantom')
+        self.link._incoming([(mute, 0.7)])
+        self.assertEqual(self.link.layout.values[mute], 1.0)           # what the page gets: a switch, on
+        self.assertEqual(self.told(), ['from the mixer: 1 change to 1 control, ending at %d=0.7' % mute])
+        self.link._incoming([(phantom, 1.0)])                          # shown only, but used
+        self.assertEqual(self.told(), ['from the mixer: 1 change to 1 control, ending at %d=1' % phantom])
+
+    def test_values_of_private_parameters_stay_out_of_the_log(self):
+        password = self.demo.find('Global', 'Control', 'Network Password')
+        self.link._incoming([(password, 0.123)])
+        lines = self.told()
+        self.assertEqual(lines, ['heard from the mixer, not used by the page: '
+                                 '%d Global > Control > Network Password = not logged' % password])
+        for top, name, private in (('Security', 'Hours', True), ('Auth', 'Device 0', True),
+                                   ('Global', 'Infra PW', True), ('Global', 'Mixer Password', True),
+                                   ('Global', 'Wireless Strength', False), ('In 1', 'Phantom', False)):
+            self.assertEqual(model.value_stays_private(top, name), private, (top, name))
+        # the names the log goes by carry no values and no text
+        self.assertNotIn('demo-wifi-secret', repr(self.link.layout.names))
+        self.assertEqual(self.link.layout.names[password], ('Global', 'Control', 'Network Password'))
+
+    def test_long_runs_are_cut_and_a_busy_parameter_goes_quiet(self):
+        mode = self.demo.find('In 2', 'Comp', 'Mode')
+        self.link._incoming([(mode, step / 10.0) for step in range(10)])
+        self.assertEqual(self.told(), ['heard from the mixer, not used by the page: %d In 2 > Comp > Mode = '
+                                       '0 -> 0.1 -> 0.2 -> 0.3 -> 0.4 -> 0.5 ...' % mode])
+        with mock.patch('tmremote.link.HEARD_LINES', 3):
+            lines = []
+            for window in range(6):
+                self.link._incoming([(mode, window / 10.0)])
+                lines.append(self.told())
+        self.assertEqual([len(told) for told in lines], [1, 1, 0, 0, 0, 0])      # one line was used above
+        self.assertTrue(lines[1][0].endswith('= 0.1 (changes often: not listed again)'), lines[1])
+        # a new session starts the count again
+        self.link._load_config(self.xml)
+        self.link._incoming([(mode, 0.9)])
+        self.assertEqual(len(self.told()), 1)
+
+    def test_many_parameters_at_once_and_one_the_settings_do_not_list(self):
+        self.link._incoming([(60000, 0.5)])
+        self.assertEqual(self.told(), ['heard from the mixer, not used by the page: 60000 ? > ? > ? = 0.5'])
+        unused = [self.demo.find('In %d' % n, 'Comp', 'Mode') for n in range(1, 13)]
+        self.link._incoming([(pid, 1.0) for pid in unused])
+        line = self.told()[0]
+        self.assertEqual(line.count(' > Comp > Mode = 1'), 8)
+        self.assertTrue(line.endswith(' and 4 more'), line)
 
 
 class ClientNameTest(unittest.TestCase):

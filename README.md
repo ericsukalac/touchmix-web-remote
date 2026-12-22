@@ -8,10 +8,12 @@ in a web browser, for when the official iPad app no longer runs on your iPad.
 > **Status: connects to a real TouchMix-16 from an iPad; the controls have
 > not been checked one by one yet.** With version 0.1.3 inside a-Shell
 > (December 2026), the bridge found the mixer at once, loaded its settings,
-> and the faders track the mixer. That is one mixer and a first look: mutes,
-> sends, EQ, dynamics and the rest are still to be compared with the mixer's
-> own screen. Until they have been, treat a first run as a test, with the
-> amplifiers off. Reports of what happens are very welcome. Details:
+> and the faders track the mixer. That mixer's settings file has since been
+> held against everything the page assumes, and nothing in it disagrees. That
+> is one mixer and a first look: mutes, sends, EQ, dynamics and the rest are
+> still to be compared with the mixer's own screen. Until they have been,
+> treat a first run as a test, with the amplifiers off. Reports of what
+> happens are very welcome. Details:
 > [What is not known yet](#what-is-not-known-yet).
 
 **Credit where it is due:** the mixer's control protocol was reverse-engineered
@@ -56,8 +58,9 @@ step, what to expect, and what to do when it does not work.
 
 ### On a computer
 
-Needs Python 3.8 or newer and nothing else. (The tests are run on 3.8 to
-3.14.)
+Needs Python 3.8 or newer and nothing else. (Before a release the tests are
+run on 3.13, the version the iPad has. Up to 0.1.4 they were run on 3.8 to
+3.14 as well; see [What is not known yet](#what-is-not-known-yet) for 0.1.5.)
 
 ```sh
 git clone https://github.com/ericsukalac/touchmix-web-remote
@@ -89,14 +92,19 @@ It also fits a phone held sideways:
 
 * **Main mix:** fader, mute, cue and pan for inputs 1–16, the stereo inputs,
   2-track playback, the FX returns, the aux masters and the DCAs, plus the
-  mute groups. Main fader and mute stay on the right.
+  mute groups and the 2-track record level. Main fader and mute stay on the
+  right.
+* **The mixer's own strip lights:** 48 (phantom power), G (gate in), C
+  (compressor in) and PB (the channel plays a recorded track) on the inputs,
+  L (limiter in) on the outputs. Phantom power and playback are shown only:
+  the page cannot switch them.
 * **Aux and FX mixes (sends on faders):** pick Aux 1–6, 7/8, 9/10 or FX 1–4 at
   the top and the faders become the sends to that mix, in blue, with the send
   mutes. The master on the right is that aux.
 * **Channel settings:** tap a channel name for digital trim, polarity, delay,
   low/high cut, the EQ, gate, compressor, de-esser, every send, and DCA and
-  mute-group assignment. Outputs have output gain, EQ, limiter and the graphic
-  EQ.
+  mute-group assignment. Outputs have output gain, delay, low/high cut, EQ,
+  limiter and the graphic EQ.
 * **Stays in step with the mixer:** changes made on the mixer's own screen or
   by another device show up within a moment. Several browsers can be open at
   once.
@@ -104,8 +112,8 @@ It also fits a phone held sideways:
   reloads everything from the mixer when it does.
 
 Not there yet: meters, scene recall, the FX engines' own settings (reverb
-time and so on), recording transport, phantom power, renaming channels. See
-[What is not known yet](#what-is-not-known-yet).
+time and so on), recording transport and arming, switching phantom power,
+renaming channels. See [What is not known yet](#what-is-not-known-yet).
 
 ## First run with the real mixer
 
@@ -233,7 +241,7 @@ python3 -m tmremote [--host IP[:PORT]] [--http-port N] [--bind ADDR] [--name NAM
 | `--name NAME` | The name this controller has on the mixer (default `WebRemote` plus the computer's name) |
 | `--http-port N`, `--bind ADDR` | Where the web page is served (default port 8080, all interfaces) |
 | `--dump-config FILE` | Save the mixer's settings file, passwords blanked, for troubleshooting |
-| `--log FILE` | Write a detailed log. With `--ipad` this is on by default, as `tmremote.log` beside the program. Changes to controls are summed up every two seconds, by control number and final value |
+| `--log FILE` | Write a detailed log. With `--ipad` this is on by default, as `tmremote.log` beside the program. Changes to controls are summed up every two seconds, by control number and final value; what comes from the mixer is given as it came. When the mixer reports a parameter the page does not use, the log has its number, its name in the mixer's settings and its values |
 | `-v` | More logging |
 
 `http://<bridge>:8080/api/debug` shows the link's counters and the last raw
@@ -257,7 +265,8 @@ text is in the page's Connection panel.
 * **Only controls with a known scale can be changed.** The mixer's wire
   values run from 0 to 1; what 0.5 means differs per control and had to be
   measured. Anything unmeasured (phantom power, compressor mode, EQ band
-  type, the FX engines) is left alone.
+  type, the FX engines) is left alone. Phantom power and the playback source
+  are followed for their lights and never written.
 
 ## What is not known yet
 
@@ -288,27 +297,71 @@ Known so far:
 * **It picks up again after the iPad was away.** In the same log a-Shell
   stood still for two minutes. Within three seconds of coming back, the
   bridge had reconnected and reloaded the mixer's settings.
-* **The simulator is the size of the real thing.** The real mixer reported
-  firmware 3.0.9551, 49 channels and 2356 controls. The simulator, written
-  from Touchmix-Revive's notes on that firmware, gives the same numbers.
+* **The simulator is the size of the real thing.** With 0.1.3 the real mixer
+  reported firmware 3.0.9551, 49 channels and 2356 controls, and the
+  simulator, written from Touchmix-Revive's notes on that firmware, gave the
+  same numbers. (0.1.5 counts 50 and 2427 on both: the 2-track record strip
+  and the switches added below.)
+* **A real mixer's settings file holds no surprises.** A file saved with
+  `--dump-config` from that TouchMix-16 (5694 parameters in 71 blocks) goes
+  through the bridge without one control left out. Every name the page looks
+  for is there, with the type code the simulator gives it. Every stored value
+  lies inside the range the page assumes for that control. Every aux send is
+  followed by its mute, as Touchmix-Revive's notes say, the two mislabelled
+  ones included. What a stored value cannot show is whether a range is right
+  at its ends, or how the mixer sounds: that still takes a hand on the control.
+* **A filter has one switch that matters.** Each low cut, high cut and
+  high-pass block in that file has two, `FxEnbl` and `BndEnbl`. `FxEnbl` is
+  on in every filter of every channel, also where the filter cannot be in
+  effect (a 120 Hz low cut on Main). `BndEnbl` is the one that differs: on
+  for the low cut of ten of the sixteen inputs and for the high cut of one
+  aux output, off everywhere else. So since 0.1.5 the page has one switch
+  per filter, "Filter on", which is `BndEnbl`, and leaves `FxEnbl` alone.
+  Outputs, FX returns and 2-track playback had a filter frequency and no
+  switch at all before; they have one now, and "Band on" for each of their
+  EQ bands.
+* **First notes from going through it against the mixer** (0.1.4, on the
+  iPad): the 2-track record fader was missing, the strips showed the pan
+  position but could not change it, and the lights of the mixer's own strips
+  were missing. All three are in 0.1.5; none of it has been tried on the
+  iPad yet.
+* **`--dump-config` left one device name in the file:** the name of the
+  device that last used the mixer's analyser, which sits outside the blocks
+  that were blanked. The passwords, network names and serial number were all
+  blanked. Since 0.1.5 anything named after a device is blanked too.
+* **The log listens for what the page does not use** (0.1.5, untried with a
+  real mixer). The mixer reports changes to all of its parameters, and the
+  bridge used to drop the ones the page has no control for. It now writes
+  them to the log, with the parameter's name from the mixer's settings and
+  the values as they came: `heard from the mixer, not used by the page:
+  1234 In 1 > Comp > Mode = 0 -> 1`. A parameter that never stops changing
+  is named in 30 such lines per session and then left out. Values of the
+  security and device-access blocks, and of anything named like a password,
+  are never written.
 * **Ctrl-C does nothing in a-Shell** with 0.1.3 (reported from the iPad),
   and there was no way back to the mixer page from a-Shell's command line.
   Version 0.1.4 answers both with keys typed there; see
   [Inside a-Shell](#inside-a-shell).
-* **The tests pass on Python 3.8 to 3.14,** on Linux, against the simulator.
+* **The tests pass on Python 3.13,** the version a-Shell has, on Linux,
+  against the simulator. Up to 0.1.4 every release was also run on 3.8 to
+  3.14. For 0.1.5 that was done before its last addition (the log of what
+  the mixer reports); the finished version was run on 3.13 only.
 
 Open points, roughly in order of how much they matter:
 
 | Question | How to settle it |
 |----------|------------------|
 | Which controls match the real mixer? Faders are reported to track; mutes, pans, sends, EQ, dynamics, groups and the output settings have not been compared | Go through them against the mixer's own screen, in both directions, and note what differs. A file from `--dump-config` shows what the mixer calls each control |
+| New in 0.1.5 and untried on a real mixer: the pan slider on each strip, the 2-Trk Rec fader and cue, and the lights. Does PB light on exactly the channels where the mixer shows playback? Does 48 follow phantom power when it is switched on the mixer? | Compare with the mixer's screen. PB follows the parameter `Source`, which is a reading of its name and of one settings file |
 | On the iPad with 0.1.4: at a-Shell's command line, does Return bring the mixer page back? Does `q` and Return stop the bridge, and can it then be started again without closing a-Shell? Does Ctrl-C do anything now? | Try each during the demo; `tmremote.log` records how a stop came about |
 | On the iPad, does starting it from a Shortcut work as the guide describes? | The steps in the [iPad guide](docs/ipad.md#starting-it-with-one-tap) |
 | When does the mixer's control port change? It has been seen on 42217, 54596 and 51686 | Note the port in the Connection panel over a few power cycles |
-| Which of "Filter in" and "Band on" is the low-cut button on the mixer's screen? | Toggle each and watch the mixer |
+| Is "Filter on" the low-cut and high-cut button of the mixer's screen, on inputs and on outputs? A settings file says so; nobody has pressed it | Toggle it and watch the mixer, and the other way round |
+| FX returns: the settings file stores Width 0 for all four, where the stereo inputs store 100 | See what the mixer shows for an FX return, and what the page's Width slider does there |
 | Does the mixer echo a change back to the device that sent it, and pass it on to other devices unchanged? | Watch the Connection panel while moving things |
 | Meters: the mixer answers a poll about 10 times a second with a list of numbers, probably levels | Play audio into one channel and read `/api/debug` |
-| Scene recall, FX settings, transport | A capture of the official app doing each, or trying the parameters in `Global > FileMan` |
+| Switching phantom power from the page, and other things the page only shows or leaves out (compressor mode, EQ band type, record arm) | Since 0.1.5 the log records what the mixer reports for every parameter, used by the page or not, as it came. So: do the thing on the mixer's own screen with the remote running, and send `tmremote.log`. For phantom power, the first step is to see the 48 light follow the mixer |
+| Scene recall, FX settings, transport | The same way for a start: do each on the mixer and see what the log heard. Otherwise a capture of the official app doing each |
 | TouchMix-8 | Should work as is (the layout comes from the mixer), untested |
 
 ## How it works

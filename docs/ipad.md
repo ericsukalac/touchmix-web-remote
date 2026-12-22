@@ -51,7 +51,14 @@ After a moment the screen should turn into a mixer with faders:
 
 Try it out. Nothing here reaches a real mixer.
 
-* Drag a fader up and down. Swipe sideways to see more channels.
+* Drag a fader up and down. Swipe sideways over the faders to see more
+  channels.
+* Drag the small slider under a channel's name sideways to pan it. It moves
+  at half the speed of your finger and catches at the centre. (New in
+  version 0.1.5, untried on a real iPad.)
+* The small lights under that are the ones on the mixer's own strips: 48 for
+  phantom power, G for the gate, C for the compressor, PB when the channel
+  plays a recorded track. They only show; nothing happens when you tap them.
 * Tap **MUTE** on a channel.
 * Tap **Aux 1** at the top: the faders turn blue and become the sends to
   that monitor mix. Tap **Main** to go back.
@@ -174,7 +181,11 @@ into it:
    `tmremote.pyz`, and keeps the run before it as `tmremote.log.1`. In the
    Files app they are under On My iPad → a-Shell. The log names the mixer and
    the network addresses involved, and says which controls were changed, by
-   their numbers in the mixer's settings. No passwords.
+   their numbers in the mixer's settings. It also notes what the mixer
+   reports about settings the page has no control for, by the names the
+   mixer gives them (such as `In 1 > Comp > Mode`), which is how missing
+   controls get added: use the control on the mixer, then send the log. No
+   passwords, and no channel names.
 2. **A screenshot of a-Shell** showing what it printed.
 3. **A screenshot of the Connection panel:** tap the mixer name (or the
    coloured dot) at the top left of the mixer page.

@@ -194,7 +194,51 @@ body.mix-aux #strips .strip, body.mix-fx #strips .strip {
 .strip .name.plain { background: transparent; border-color: transparent; cursor: default; }
 .strip .name.only .num { font-size: 13px; font-weight: 600; color: var(--text); }
 
-.strip .pan { flex: none; height: 14px; text-align: center; font-size: 11px; color: var(--dim); }
+.strip .pan { flex: none; height: 32px; position: relative; text-align: center; font-size: 11px; color: var(--dim); }
+.strip .pan.has { touch-action: none; cursor: ew-resize; }
+.strip .pan .pv { display: block; height: 14px; line-height: 14px; font-variant-numeric: tabular-nums; }
+.strip .pan .track { position: absolute; left: 2px; right: 2px; bottom: 0; height: 18px; }
+.strip .pan .track::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 8px;
+  height: 3px;
+  border-radius: 2px;
+  background: #07090b;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.strip .pan .mid { position: absolute; left: 50%; top: 3px; width: 1px; height: 13px; background: #59626d; }
+.strip .pan .dot {
+  position: absolute;
+  top: 2px;
+  width: 12px;
+  height: 15px;
+  left: calc(var(--v, .5) * (100% - 12px));
+  border-radius: 4px;
+  background: linear-gradient(#d9dde2, #8d959e);
+  box-shadow: 0 1px 4px rgba(0,0,0,.6);
+}
+.strip .pan.drag .dot { box-shadow: 0 0 0 3px rgba(255,255,255,.35), 0 1px 4px rgba(0,0,0,.6); }
+.strip .pan.drag .pv { color: var(--text); }
+
+.strip .lights { flex: none; height: 15px; display: flex; justify-content: center; gap: 2px; overflow: hidden; }
+.strip .lamp {
+  flex: 0 1 auto;
+  min-width: 13px;
+  padding: 0 2px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
+  color: #4b535d;
+}
+.strip .lamp.on { color: #0b0d10; background: var(--on); border-color: var(--on); }
+.strip .lamp.ph.on { color: #fff; background: var(--mute); border-color: var(--mute); }
+.strip .lamp.pb.on { background: var(--accent); border-color: var(--accent); }
 
 .strip .btn {
   flex: none;
@@ -266,7 +310,7 @@ body.mix-aux #strips .fader .cap, body.mix-fx #strips .fader .cap {
 }
 .strip.muted .db { color: var(--mute); }
 
-body.locked .fader, body.locked .hs, body.locked .vs { opacity: .45; }
+body.locked .fader, body.locked .hs, body.locked .vs, body.locked .pan .track { opacity: .45; }
 body.locked .strip .btn, body.locked .toggle, body.locked .nudge { opacity: .55; }
 
 /* ---------------------------------------------------------------- banks */
@@ -438,7 +482,7 @@ body.locked .strip .btn, body.locked .toggle, body.locked .nudge { opacity: .55;
   .strip { gap: 3px; padding: 3px; }
   .strip .name { height: 34px; }
   .strip .btn { height: 30px; }
-  .strip .pan { display: none; }
+  .strip .pan, .strip .lights { display: none; }
   .fader { min-height: 80px; }
   .fader .tick.minor { display: none; }
 }

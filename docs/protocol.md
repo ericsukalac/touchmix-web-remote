@@ -9,8 +9,9 @@ shape the code uses it.
 
 This project has confirmed a small part of it against one real TouchMix-16,
 on that same firmware (December 2026): finding the port, the greeting, the
-transfer of the settings and access files, and faders that track the mixer.
-Where something is a guess, it says so.
+transfer of the settings and access files, faders that track the mixer, and
+the layout of the settings file, from a copy of that mixer's own. Where
+something is a guess, it says so.
 
 ## Transport
 
@@ -110,28 +111,74 @@ Names ending in `.dscomp` are zlib-compressed.
 ### The config file
 
 ```xml
-<Config Version="…">
-  <Channel Name="In 1">
-    <Effect Name="Control">
-      <Parameter Type="…" name="Fader" value="-3.0" Index="123" text="…"/>
+<Config Version="3.0.9551" Name="UI">
+  <Channel Type="1" Instance="0" Version="0" Name="In 1">
+    <Effect Type="26" Instance="0" Version="0" Name="Control">
+      <Parameter Type="41" Instance="0" name="Fader" value="-3.0" Index="314" />
+      <Parameter Type="165" Instance="0" name="Name" value="0" Index="…" text="…" fields="-1" delimiter="" />
 ```
 
 Every parameter of the mixer is listed with its name, its value in real
 units (dB, Hz, …) and its `Index`, which is the ID used on the wire. This is
 why nothing needs hard-coding: the layout can be read from the file.
 
-Top-level blocks seen: `In 1`…, `Stereo In 17/18`…, `2-Trk PB`, `Main`,
-`Aux 1`…, `Aux 7/8`, `FX 1`…, `DCA 1`…, `Mute 1`…, plus `Global`, `Security`
-and `Auth`.
+What follows is from one file, saved with `--dump-config` from a TouchMix-16
+with firmware 3.0.9551:
 
-Two things to be careful with:
+* 71 top-level blocks and 5694 parameters, numbered 0 to 5693 without a gap.
+* The blocks: `Main`, `Global`, `In 1`…`In 16`, `Stereo In 17/18` and
+  `19/20`, `Aux 1`…`Aux 6`, `Aux 7/8`, `Aux 9/10`, `FX 1`…`FX 4`, `2-Trk PB`,
+  `2-Trk Rec`, `DCA 1`…`DCA 8`, `Mute 1`…`Mute 8`, `FX Mute`, `Talkback`,
+  `Security`, `Auth`, `U1`…`U16` (the user buttons) and `Rta Local`.
+* A block's parameters are not one run of numbers. An input has its strip and
+  processing in one range and its sends and group assignments in a much later
+  one.
+* `Type` is a code for the kind of parameter: 41 a fader, 2 a mute, 31 a cue
+  button, 4 a pan, 110 and 111 an aux and an FX send, 219 a send mute, 14 a
+  band switch. The code does not fix the range: EQ gain, output gain and
+  compressor makeup gain are all type 3.
+* Text parameters (names, presets, the network and password fields) carry
+  `text`, `fields` and `delimiter`.
+* Inside a block: inputs have `Control`, `Lo-Cut`, `Hi-Cut`, `Gate`, `Comp`,
+  `EQ` and `De-Esser` (stereo inputs have no de-esser). Outputs have
+  `Control`, `Comp` (a limiter), `EQ`, `GEQ`, `Anti FB`, `Room Wizard`,
+  `Speaker`, `Lo-Cut` and `Hi-Cut`; the two stereo auxes have no `GEQ`,
+  `Anti FB` or `Room Wizard`. FX returns have `Control`, `HPF`, `EQ`, and one
+  effect per FX engine with all of its settings: `Chorus`, `Delay`,
+  `Mono Delay`, `PitchShift`, `D-Reverb`, `L-Reverb`, plus `Editor`. `Global`
+  has `Transport`, `FileMan` (saving and recalling, going by the names in
+  it), `Misc Input`, `Misc Output`, `Pitch Correct Insert` and `Control`.
+* **Filters have two switches.** Every `Lo-Cut`, `Hi-Cut` and `HPF` effect
+  has `FxEnbl` and `BndEnbl`. `FxEnbl` is 1 in all of them. `BndEnbl` is what
+  differs between channels, so that is the filter's on/off, and this project
+  never writes `FxEnbl`.
+* **What the lights of a strip follow.** `Gate > Enable` and `Comp > Enable`
+  are the G and C (on outputs L) of the mixer's screen. `Control > Phantom`
+  is phantom power. `Control > Source` is taken to be 1 where the channel
+  plays a recorded track; `Control > Tracking` has the same value on every
+  input of that file. This project shows `Phantom` and `Source` and never
+  writes them. Which wire value they take has not been seen; a switch is
+  assumed, on from 0.5.
+* A channel's `Mute` carries two more attributes, `AssignMask` and
+  `MasterMask`. In that file `AssignMask` repeats the channel's group
+  assignments on all 32 channels that have any: bits 0 to 8 for `Mute Asn1`
+  to `Mute Asn9`, bits 9 to 16 for `DCA Asn1` to `DCA Asn8`. Not used by
+  this project.
+* `2-Trk Rec` has a fader (type 41) and a cue button (type 31) like any
+  other strip, plus the record source, arm and pre/post switches.
+
+Three things to be careful with:
 
 * **The file contains the mixer's Wi-Fi password and security passwords in
   plain text.** Every client receives them. Never log or forward the file
   unredacted.
+* Device names are in it too, and not only in `Global`, `Security` and
+  `Auth`: `Rta Local > Used by device` names the device that last used the
+  analyser.
 * The send mutes that follow `AuxSend7/8` and `AuxSend9/10` are labelled
   `AuxMute6` and `AuxMute7`. The mute that belongs to a send is the parameter
-  at the send's index + 1, whatever it is called.
+  at the send's index + 1, whatever it is called. (The real file has exactly
+  this, on all 23 channels that have sends.)
 
 ### Access
 

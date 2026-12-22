@@ -52,17 +52,32 @@ def parse_config(xml_bytes):
 PRIVATE_BLOCKS = ('Global', 'Security', 'Auth')
 
 
+def _named_like_a_password(name):
+    name = name.lower()
+    return 'password' in name or 'passwd' in name or name.endswith(' pw')
+
+
+def value_stays_private(top, name):
+    """True for a parameter whose value the log must not record when the
+    mixer reports it: everything in the security and device-access blocks,
+    and anything named like a password."""
+    return top in ('Security', 'Auth') or _named_like_a_password(name)
+
+
 def redact_config(xml_bytes):
     """The config for --dump-config, with the secrets taken out: every text
     field of the global, security and device-access blocks (passwords, network
-    names, serial number, device names), and anything named like a password."""
+    names, serial number, device names), anything named like a password, and
+    the text of anything named after a device, wherever it is (a real config
+    names the device that last used the analyser, outside those blocks).
+    Channel, preset and user-button names stay: they are what the file is for."""
     root = ET.fromstring(xml_bytes)
     for block in root:
         private = (block.get('Name') or block.tag) in PRIVATE_BLOCKS
         for el in block.iter('Parameter'):
             name = (el.get('name') or '').lower()
-            secret = 'password' in name or 'passwd' in name or name.endswith(' pw')
-            if secret or (private and el.get('text') is not None):
+            secret = _named_like_a_password(name)
+            if secret or ((private or 'device' in name) and el.get('text') is not None):
                 el.set('text', 'REDACTED')
             if secret:
                 el.set('value', '0')
@@ -99,6 +114,8 @@ def classify(top):
                     label='%s/%s' % m.groups(), order=int(m.group(1)))
     if top == '2-Trk PB':
         return dict(key='pb', kind='pb', group='st', label='Playback', order=1000)
+    if top == '2-Trk Rec':
+        return dict(key='rec', kind='rec', group='st', label='2-Trk Rec', order=1001)
     if top == 'Main':
         return dict(key='main', kind='bus', group='main', label='Main', order=0)
     m = re.match(r'^Aux (\d+)(?:/(\d+))?$', top)
@@ -123,13 +140,27 @@ def classify(top):
 
 class Layout:
     """layout: JSON-able description of channels, mixes and controls.
-    values: {param_id: normalized value}. curves: {param_id: Curve}."""
+    values: {param_id: normalized value}. curves: {param_id: Curve} of what
+    the page may change. shown: {param_id: Curve} of what it only displays."""
 
     def __init__(self):
         self.layout = {}
         self.values = {}
         self.curves = {}
+        self.shown = {}            # switches the page shows the state of and never writes
+        self.names = {}            # every parameter: {param_id: (block, effect, name)}, for the log
         self.skipped = []          # controls whose stored value could not be read
+
+
+# The lights on a channel strip, after the mixer's own: (label, colour class,
+# section, parameter name). A light follows a switch. Where that switch is one
+# of the page's controls the light uses it; phantom power and the playback
+# source are not, so they are watched only.
+LIGHTS = {
+    'input': [('48', 'ph', 'Control', 'Phantom'), ('G', 'dyn', 'Gate', 'Enable'),
+              ('C', 'dyn', 'Comp', 'Enable'), ('PB', 'pb', 'Control', 'Source')],
+    'bus': [('L', 'dyn', 'Comp', 'Enable')],
+}
 
 
 def build(version, params):
@@ -141,6 +172,7 @@ def build(version, params):
     for p in params:
         blocks.setdefault(p.top, OrderedDict()).setdefault(p.section, []).append(p)
         by_index[p.index] = p
+        out.names[p.index] = (p.top, p.section, p.name)      # names only: no values, no text
 
     def text_of(top, section, name):
         for p in blocks.get(top, {}).get(section, []):
@@ -170,6 +202,20 @@ def build(version, params):
         out.curves[p.index] = curve
         out.values[p.index] = round(value, 5)
         control_curves[str(p.index)] = curve_index[key]
+        return p.index
+
+    def watch(p):
+        """Follow a switch for display. It gets no curve, so the bridge
+        never writes it. Returns its ID, or None when it cannot be read."""
+        if p is None:
+            return None
+        if p.index not in out.curves and p.index not in out.shown:
+            try:
+                value = curves.SWITCH.to_norm(p.value)
+            except (TypeError, ValueError):
+                return None
+            out.shown[p.index] = curves.SWITCH
+            out.values[p.index] = value
         return p.index
 
     channels, mixes = [], []
@@ -230,6 +276,12 @@ def build(version, params):
         ch['sends'] = sends
 
         ch['sections'] = _sections(info, sections, ctl, send_controls)
+        lights = []
+        for label, colour, section, name in LIGHTS.get(info['kind'], ()):
+            pid = watch(find(section, name))
+            if pid is not None:
+                lights.append({'l': label, 'c': colour, 'i': pid})
+        ch['lights'] = lights
         channels.append(ch)
 
         if info['key'] == 'main':
@@ -257,6 +309,12 @@ def build(version, params):
 
 def _compact(items):
     return [c for c in items if c]
+
+
+# One EQ band, and one filter, as (parameter name, label). Each filter block
+# (Lo-Cut, Hi-Cut, HPF) also has an FxEnbl switch; the page leaves it alone,
+# see curves.py.
+BAND = [('BndEnbl', 'Band on'), ('Freq', 'Freq'), ('Gain', 'Gain'), ('Q', 'Q')]
 
 
 def _bands(sections, ctl, names):
@@ -296,11 +354,10 @@ def _sections(info, sections, ctl, send_controls):
         ])})
         out.append({'title': 'EQ', 'controls': _compact(
             [ctl('EQ', 'FxEnbl', 'EQ in'),
-             ctl('Lo-Cut', 'FxEnbl', 'Filter in', group='Low cut'),
-             ctl('Lo-Cut', 'BndEnbl', 'Band on', group='Low cut'),
+             ctl('Lo-Cut', 'BndEnbl', 'Filter on', group='Low cut'),
              ctl('Lo-Cut', 'Freq', 'Freq', group='Low cut')]
-            + _bands(sections, ctl, [('BndEnbl', 'Band on'), ('Freq', 'Freq'), ('Gain', 'Gain'), ('Q', 'Q')])
-            + [ctl('Hi-Cut', 'BndEnbl', 'Band on', group='High cut'),
+            + _bands(sections, ctl, BAND)
+            + [ctl('Hi-Cut', 'BndEnbl', 'Filter on', group='High cut'),
                ctl('Hi-Cut', 'Freq', 'Freq', group='High cut')])})
         out.append({'title': 'Gate', 'controls': _compact([
             ctl('Gate', 'Enable', 'Gate in'),
@@ -330,9 +387,11 @@ def _sections(info, sections, ctl, send_controls):
         ])})
         out.append({'title': 'EQ', 'controls': _compact(
             [ctl('EQ', 'FxEnbl', 'EQ in'),
+             ctl('Lo-Cut', 'BndEnbl', 'Filter on', group='Low cut'),
              ctl('Lo-Cut', 'Freq', 'Freq', group='Low cut')]
-            + _bands(sections, ctl, [('Freq', 'Freq'), ('Gain', 'Gain'), ('Q', 'Q')])
-            + [ctl('Hi-Cut', 'Freq', 'Freq', group='High cut')])})
+            + _bands(sections, ctl, BAND)
+            + [ctl('Hi-Cut', 'BndEnbl', 'Filter on', group='High cut'),
+               ctl('Hi-Cut', 'Freq', 'Freq', group='High cut')])})
         out.append({'title': 'Limiter', 'controls': _compact([
             ctl('Comp', 'Enable', 'Limiter in'),
             ctl('Comp', 'Thresh', 'Threshold'),
@@ -351,8 +410,9 @@ def _sections(info, sections, ctl, send_controls):
         ])})
         out.append({'title': 'EQ', 'controls': _compact(
             [ctl('EQ', 'FxEnbl', 'EQ in'),
+             ctl('HPF', 'BndEnbl', 'Filter on', group='High-pass'),
              ctl('HPF', 'Freq', 'Freq', group='High-pass')]
-            + _bands(sections, ctl, [('Freq', 'Freq'), ('Gain', 'Gain'), ('Q', 'Q')]))})
+            + _bands(sections, ctl, BAND))})
 
     if send_controls:
         out.append({'title': 'Sends', 'controls': send_controls})

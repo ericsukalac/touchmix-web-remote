@@ -33,6 +33,8 @@ SCAN_PAUSE_MAX = 300.0     # twice as long each time, up to this
 NOTE_AGAIN = 600.0         # the same finding about the search is logged again after this long
 CHANGES_EVERY = 2.0        # the log sums up what was changed this often, while anything changes
 CHANGES_SHOWN = 8          # controls named in one such line
+HEARD_VALUES = 6           # values of one unused parameter given in one line
+HEARD_LINES = 30           # lines one unused parameter is named in per session; after that it is left out
 
 
 def safe_client_name(name):
@@ -97,6 +99,8 @@ class MixerLink:
         self._scan_pause = SCAN_PAUSE
         self._noted = {}             # what the search has reported -> when
         self._changes = self._no_changes()      # for the log: who changed what since it was last told
+        self._heard = collections.OrderedDict() # for the log: what the mixer reported that the page does not use
+        self._heard_lines = collections.Counter()    # param id -> log lines it was named in, this session
         self.scan_range = discover.SCAN_RANGE
 
     # ------------------------------------------------------------ thread
@@ -188,6 +192,47 @@ class MixerLink:
         entry[0] += 1
         entry[1] = value
 
+    def _hear(self, pid, value):
+        """Note a value the mixer reported for a parameter the page does not
+        use. Call with the lock held."""
+        entry = self._heard.setdefault(pid, [0, []])
+        entry[0] += 1
+        values = entry[1]
+        if len(values) <= HEARD_VALUES and (not values or values[-1] != value):
+            values.append(value)
+
+    def _heard_line(self):
+        """The log line for what was heard since the last one, or None. Call
+        with the lock held.
+
+        This is how a control the page does not have yet gets worked out:
+        someone uses it on the mixer, and the log then holds its number, its
+        name in the mixer's settings and the values the mixer gave it, as
+        they came. A parameter that never stops changing is named in
+        HEARD_LINES lines and then left out, so that it cannot fill the log."""
+        heard, self._heard = self._heard, collections.OrderedDict()
+        names = self.layout.names if self.layout is not None else {}
+        parts, left_out = [], 0
+        for pid, (_, values) in heard.items():
+            if self._heard_lines[pid] >= HEARD_LINES or len(parts) >= CHANGES_SHOWN:
+                left_out += 1
+                continue
+            self._heard_lines[pid] += 1
+            top, section, name = names.get(pid, ('?', '?', '?'))
+            if model.value_stays_private(top, name):
+                shown = 'not logged'
+            else:
+                shown = ' -> '.join('%g' % v for v in values[:HEARD_VALUES])
+                if len(values) > HEARD_VALUES:
+                    shown += ' ...'
+            if self._heard_lines[pid] == HEARD_LINES:
+                shown += ' (changes often: not listed again)'
+            parts.append('%d %s > %s > %s = %s' % (pid, top, section, name, shown))
+        if not parts:
+            return None
+        return 'heard from the mixer, not used by the page: %s%s' % (
+            '; '.join(parts), ' and %d more' % left_out if left_out else '')
+
     def _tell_changes(self):
         """One log line for each side that changed something since the last
         call: how many changes, to which controls, and where each ended.
@@ -195,11 +240,28 @@ class MixerLink:
         A line for every step of a moving fader would bury the rest of the
         log. Controls are given by their number in the mixer's settings and
         values on the mixer's own scale of 0 to 1, so that a line can be
-        held against a settings file saved with --dump-config."""
+        held against a settings file saved with --dump-config. What came
+        from the mixer is given as it came, before the bridge fitted it to
+        the control: a switch reported as 0.7 is logged as 0.7.
+
+        A further line tells what the mixer reported for parameters the page
+        does not use; see _heard_line."""
+        heard = None
         with self.lock:
+            if self._heard:
+                try:
+                    heard = self._heard_line()
+                except Exception:           # for the log only, as below
+                    self._heard = collections.OrderedDict()
+                    log.debug('could not tell what was heard', exc_info=True)
             if not (self._changes['page'] or self._changes['mixer']):
-                return
-            changes, self._changes = self._changes, self._no_changes()
+                changes = None
+            else:
+                changes, self._changes = self._changes, self._no_changes()
+        if heard:
+            log.debug('%s', heard)
+        if changes is None:
+            return
         try:
             for side in ('page', 'mixer'):
                 controls = changes[side]
@@ -492,19 +554,21 @@ class MixerLink:
                 return
             changed = {}
             for pid, value in updates:
-                curve = self.layout.curves.get(pid)
+                curve = self.layout.curves.get(pid) or self.layout.shown.get(pid)
                 if curve is None:
                     self.debug['unknown_ids'][pid] += 1
+                    self._hear(pid, value)
                     continue
                 if pid in self._pending:
                     continue                       # a newer local change is about to be sent
+                raw = value
                 try:
                     value = round(curve.clean(value), 5)
                 except (TypeError, ValueError):
                     continue
                 self.layout.values[pid] = value
                 changed[str(pid)] = value
-                self._count('mixer', pid, value)
+                self._count('mixer', pid, raw)     # the log gets it as the mixer sent it
             if changed:
                 self._publish('set', {'v': changed, 'src': None})
 
@@ -551,6 +615,8 @@ class MixerLink:
         with self.lock:
             self.layout = layout
             self._pending.clear()
+            self._heard.clear()
+            self._heard_lines.clear()
             mixer = dict(self.status['mixer'] or {}, firmware=version)
             if layout.layout['mixer']['name']:
                 mixer['name'] = layout.layout['mixer']['name']
