@@ -15,9 +15,10 @@ in a web browser, for when the official iPad app no longer runs on your iPad.
 > power switch, and the strip lights for phantom power, gate, compressor,
 > limiter, anti-feedback and playback. That is one mixer: mutes, sends, EQ,
 > dynamics and the rest are still to be compared with the mixer's own
-> screen. Until they have been, treat a first run as a test, with the
-> amplifiers off. Reports of what happens are very welcome. Details:
-> [What is not known yet](#what-is-not-known-yet).
+> screen. The level meters are new in 0.1.8 and have not been seen with a
+> real mixer yet. Until all of that has been, treat a first run as a test,
+> with the amplifiers off. Reports of what happens are very welcome.
+> Details: [What is not known yet](#what-is-not-known-yet).
 
 **Credit where it is due:** the mixer's control protocol was reverse-engineered
 by the [Touchmix-Revive](https://github.com/PupaboiFuccmin/Touchmix-Revive)
@@ -113,19 +114,38 @@ It also fits a phone held sideways:
   on"), and the question goes away after four seconds. New in 0.1.6, and
   it works on the one real mixer it has been tried on. Before the first use
   see [First run with the real mixer](#first-run-with-the-real-mixer).
+* **Level meters** (new in 0.1.8, not yet seen with a real mixer): a bar
+  beside the fader of inputs 1–16, and two for Main left and right. An
+  input's meter shows the signal coming in, before its fader and mute, so it
+  is the same in the main mix and in every aux mix; Main's is after its
+  fader and mute. The channel's settings page has the same level as a
+  number. The scale is dBFS: 0 is the most the mixer can take, the bar
+  covers the 60 dB below that, yellow starts 18 dB down and red 6 dB down.
+  How that sits against the marks on the mixer's own meters is one of the
+  [open points](#what-is-not-known-yet). `--no-meters` leaves them out.
 * **Stays in step with the mixer:** changes made on the mixer's own screen or
   by another device show up within a moment. Several browsers can be open at
   once.
 * **Reconnects on its own** when the Wi-Fi drops or the mixer restarts, and
   reloads everything from the mixer when it does.
 
-Not there yet: meters, scene recall, the FX engines' own settings (reverb
-time and so on), recording transport and arming, renaming channels. See [What is not known yet](#what-is-not-known-yet).
+Not there yet: meters for the aux outputs, the stereo inputs, playback and
+the FX returns (how the mixer is asked for those is not known), scene
+recall, the FX engines' own settings (reverb time and so on), recording
+transport and arming, renaming channels. See [What is not known yet](#what-is-not-known-yet).
 
 ## First run with the real mixer
 
 Do this with the amplifiers off or the outputs unplugged the first time. A
 wrong assumption about the mixer could set a level you did not intend.
+
+The same goes for the first run of 0.1.8 on a mixer that an earlier version
+already worked with. For the meters of inputs 9–16 it asks the mixer a
+question the earlier versions did not ask. The question changes nothing on
+the mixer, and a TouchMix-16 on the same firmware has answered it for
+another project, but this program has not put it to a real mixer yet. If
+the mixer does not answer it, the bridge stops asking and says so in the
+Connection panel; `--no-meters` never asks.
 
 1. **Put the device that runs the bridge and the mixer on the same network.**
    Either join the mixer's own Wi-Fi (the mixer is then 192.168.1.1), or set
@@ -254,12 +274,15 @@ python3 -m tmremote [--host IP[:PORT]] [--http-port N] [--bind ADDR] [--name NAM
 | `--name NAME` | The name this controller has on the mixer (default `WebRemote` plus the computer's name) |
 | `--http-port N`, `--bind ADDR` | Where the web page is served (default port 8080, all interfaces) |
 | `--dump-config FILE` | Save the mixer's settings file, passwords blanked, for troubleshooting |
-| `--log FILE` | Write a detailed log. With `--ipad` this is on by default, as `tmremote.log` beside the program. Changes to controls are summed up every two seconds, by control number and final value; what comes from the mixer is given as it came. When the mixer reports a parameter the page does not use, the log has its number, its name in the mixer's settings and its values |
+| `--no-meters` | No level meters, and nothing asked of the mixer beyond what versions before 0.1.8 asked |
+| `--log FILE` | Write a detailed log. With `--ipad` this is on by default, as `tmremote.log` beside the program. Changes to controls are summed up every two seconds, by control number and final value; what comes from the mixer is given as it came. When the mixer reports a parameter the page does not use, the log has its number, its name in the mixer's settings and its values. While there is signal, a line every 30 seconds has the highest level of each metered channel since the line before |
 | `-v` | More logging |
 
-`http://<bridge>:8080/api/debug` shows the link's counters and the last raw
-poll reply from the mixer, which is where meters will come from. The same
-text is in the page's Connection panel.
+`http://<bridge>:8080/api/debug` shows the link's counters and, under
+`meters`, the levels as the bridge reads them (`levels_dbfs`), whether inputs
+9–16 are asked for, how many of the mixer's replies could not be read, and
+the last reply byte for byte. The same text is in the page's Connection
+panel. It is what to send when a meter looks wrong.
 
 ## Things to know
 
@@ -362,6 +385,23 @@ Known so far:
   this page, the low and high cut change in QSC's app on the same mixer,
   and the other way round. So the reading of the settings file above was
   right: `BndEnbl` is the filter's switch.
+* **The mixer's poll replies are meter levels, and the page read them two
+  bytes off** (0.1.7 on the iPad, a signal put into inputs 1–8 one at a
+  time). The numbers in the Connection panel moved in the place that
+  belongs to the input with the signal, so the order was plain, but they
+  were mostly zero and now and then absurd, such as -6.9e+28. That is what
+  a level looks like when its two halves are taken for parts of two
+  different numbers. Touchmix-Revive has since worked the reply out on its
+  own mixer: after the sequence number comes a 16-bit size, then Main left
+  and right, then one level for each input asked for. With that layout the
+  numbers from the iPad fall into place: the odd values are the lower half
+  of one input's level, in the right position for that input. Version 0.1.8
+  reads the reply this way and shows meters. Inputs 9–16 showed nothing
+  because the request only ever named inputs 1–8; 0.1.8 asks for both
+  halves in turn. Not explained yet: with the signal on input 5 at full
+  level, the panel showed a reply with no numbers at all, repeatably.
+  0.1.8 keeps the size of every reply and the last one it could not read,
+  so that the next look will tell.
 * **`--dump-config` left one device name in the file:** the name of the
   device that last used the mixer's analyser, which sits outside the blocks
   that were blanked. The passwords, network names and serial number were all
@@ -396,7 +436,10 @@ Open points, roughly in order of how much they matter:
 | "Filter on" was checked on the real mixer without a note of which channels. It is the same parameter by name on inputs, outputs, FX returns and 2-track playback, so one of each kind would settle it | On an aux output, an FX return and 2-Trk PB: tap a channel's name, then **EQ**, switch "Filter on" in the "Low cut" card and watch the Low Cut button on the mixer's EQ screen, and the other way round |
 | FX returns: the settings file stores Width 0 for all four, where the stereo inputs store 100 | See what the mixer shows for an FX return, and what the page's Width slider does there |
 | Does the mixer echo a change back to the device that sent it, and pass it on to other devices unchanged? | Watch the Connection panel while moving things |
-| Meters: the mixer answers a poll about 10 times a second with a list of numbers, probably levels | Play audio into one channel and read `/api/debug` |
+| Meters (0.1.8): do the bars follow the signal on inputs 1–8, on inputs 9–16 and on Main? | Put a signal into one input at a time and watch its bar, and Main's with the main fader up. The Connection panel says under `meters` whether inputs 9–16 are asked for and whether any reply could not be read |
+| Meters: where do the marks of the mixer's own meters sit on this scale? The bridge reads levels in dBFS (0 is full scale); what the mixer's meter calls 0 may be well below that | Raise a steady signal until the mixer's own meter for that input reads 0, open that channel on the page and note the number above its fader. The same at one or two other marks |
+| Meters: the reply with nothing in it, seen with input 5 at full level under 0.1.7 | Do the same again with 0.1.8 and send the `meters` part of the Connection panel, or `tmremote.log` |
+| Meters for the aux outputs, stereo inputs, playback and FX returns | Not known how the mixer is asked for them. The official app sends one more request that nobody has decoded; a capture of the app with its meter screens open would help |
 | Things the page only shows or leaves out (the playback source, compressor mode, EQ band type, record arm) | Since 0.1.5 the log records what the mixer reports for every parameter, used by the page or not, as it came. So: do the thing on the mixer's own screen or in QSC's app with the remote running, and send `tmremote.log`. Phantom power went this way: first the light was seen to follow, then the switch was added, and the switch works |
 | Scene recall, FX settings, transport | The same way for a start: do each on the mixer and see what the log heard. Otherwise a capture of the official app doing each |
 | TouchMix-8 | Should work as is (the layout comes from the mixer), untested |
@@ -407,7 +450,7 @@ Open points, roughly in order of how much they matter:
 project understands it.
 
 * `tmremote/protocol.py`: the wire format (message framing, hello, parameter
-  changes, file transfer, poll).
+  changes, file transfer, the poll for meter levels).
 * `tmremote/discover.py`: finds the mixer by mDNS (`_ds2inet._tcp`), or,
   where that is not allowed, by connecting and waiting for its greeting. Its
   port is not fixed.

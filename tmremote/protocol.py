@@ -11,6 +11,7 @@ the same 6-byte header:
 
     u16 type, u16 subtype, u16 length (header included)
 """
+import math
 import struct
 
 HELLO = (1, 3)        # both ways: identity exchange, the mixer speaks first
@@ -18,8 +19,8 @@ SESSION = (2, 2)      # mixer -> client, meaning unknown
 FILE = (3, 4)         # mixer -> client: chunked file transfer (config XML)
 STATUS = (4, 2)       # mixer -> client: one unsolicited parameter value
 PARAM_SET = (5, 1)    # both ways: parameter changes
-POLL_REQ = (6, 1)     # client -> mixer: periodic request (probably meters)
-POLL_RESP = (7, 1)    # mixer -> client: reply, echoes the sequence number
+POLL_REQ = (6, 1)     # client -> mixer: periodic request for meter levels
+POLL_RESP = (7, 1)    # mixer -> client: the levels, with the request's sequence number
 
 # The control port is chosen by the mixer and advertised over mDNS. This is
 # the value seen most often, used only when discovery gives no answer.
@@ -36,9 +37,31 @@ _HEADER = struct.Struct('<HHH')
 _HELLO = struct.Struct('<IHHHH')
 _ENTRY = struct.Struct('<HHf')
 
-# Request body the official app sends in its 52-byte poll message. What the
-# entries select is not decoded; it is sent as captured.
-POLL_BODY = bytes.fromhex('03000a000300' + ''.join('00%02x0100' % i for i in range(8)))
+# A poll asks for meter levels (worked out by Touchmix-Revive, see RESEARCH.md
+# there, "Meters"). Its body is a 6-byte header and one 4-byte entry for each
+# level wanted: (0, k, 1, 0) is the level of input k+1, before its fader and
+# mute. The official app's 52-byte poll asks for inputs 1 to 8.
+#
+# Only two requests are ever sent: that one, and the same for inputs 9 to 16.
+# Both have been answered by a real TouchMix-16; other entries have not been
+# worked out, and a mixer is no place to try them.
+METER_HEADER = bytes.fromhex('03000a000300')
+METER_ENTRIES = 8             # entries in one request, as in the official app's
+METER_INPUTS = 16             # the highest input that may be asked for
+METER_BANKS = (tuple(range(1, 9)), tuple(range(9, 17)))
+METER_FIXED = 2               # every reply starts with Main L and Main R
+
+
+def meter_request(inputs):
+    """Poll body asking for the levels of these inputs (numbered from 1)."""
+    inputs = tuple(inputs)
+    if len(inputs) != METER_ENTRIES or not all(isinstance(n, int) and 1 <= n <= METER_INPUTS for n in inputs):
+        raise ValueError('a meter request names %d inputs from 1 to %d, got %r'
+                         % (METER_ENTRIES, METER_INPUTS, inputs))
+    return METER_HEADER + b''.join(bytes((0, n - 1, 1, 0)) for n in inputs)
+
+
+POLL_BODY = meter_request(METER_BANKS[0])     # the official app's request, byte for byte
 
 
 class ProtocolError(Exception):
@@ -113,17 +136,46 @@ def parse_status(payload):
     return struct.unpack_from('<Hf', payload)
 
 
-def poll(seq):
-    return frame(POLL_REQ, struct.pack('<II', seq & 0xFFFFFFFF, len(POLL_BODY) + 2) + POLL_BODY)
+def poll(seq, inputs=METER_BANKS[0]):
+    """The poll message asking for Main L/R and the levels of `inputs`."""
+    body = meter_request(inputs)
+    return frame(POLL_REQ, struct.pack('<II', seq & 0xFFFFFFFF, len(body) + 2) + body)
+
+
+def parse_poll_request(payload):
+    """Return (seq, [inputs]) of a poll, as the simulated mixer reads it. An
+    entry that does not ask for an input's level is given as None."""
+    if len(payload) < 8 + len(METER_HEADER):
+        raise ProtocolError('short poll request')
+    seq = struct.unpack_from('<I', payload)[0]
+    entries = payload[8 + len(METER_HEADER):]
+    inputs = []
+    for at in range(0, len(entries) - 3, 4):
+        a, k, b, c = entries[at:at + 4]
+        inputs.append(k + 1 if (a, b, c) == (0, 1, 0) else None)
+    return seq, inputs
 
 
 def parse_poll_reply(payload):
-    """Return (seq, [floats])."""
-    if len(payload) < 8:
+    """Return (seq, [levels]): Main L, Main R, then one level for each entry
+    of the request with that sequence number, in the request's order.
+
+        u32 seq, u16 n_bytes, f32 level[n_bytes / 4]
+
+    A level is a linear amplitude: 1.0 is full scale (0 dBFS), 0.0 silence.
+    Bytes that do not make up a whole level are left out."""
+    if len(payload) < 6:
         raise ProtocolError('short poll reply')
-    seq = struct.unpack_from('<I', payload)[0]
-    n = (len(payload) - 8) // 4
-    return seq, list(struct.unpack_from('<%df' % n, payload, 8))
+    seq, size = struct.unpack_from('<IH', payload)
+    n = min(size, len(payload) - 6) // 4
+    return seq, list(struct.unpack_from('<%df' % n, payload, 6))
+
+
+def level_db(level, floor=-120.0):
+    """A level in dBFS, to a tenth of a dB; `floor` for silence and below."""
+    if not level > 0:
+        return floor
+    return max(floor, round(20 * math.log10(level), 1))
 
 
 def parse_file_chunk(payload):

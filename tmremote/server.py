@@ -2,10 +2,10 @@
 the mixer link.
 
     GET  /                the UI
-    GET  /api/events      server-sent events: init, set, status, ping
+    GET  /api/events      server-sent events: init, set, status, meters, ping
     POST /api/set         {"cid": "...", "changes": [[param_id, value], ...]}
     POST /api/reconnect   drop the mixer session and load everything again
-    GET  /api/debug       link counters and the last raw poll reply
+    GET  /api/debug       link counters, meter levels and the last raw poll reply
 """
 import json
 import logging
@@ -141,7 +141,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(('event: %s\ndata: %s\n\n' % (event, data)).encode('utf-8'))
                 self.wfile.flush()
                 try:
-                    item = sub.q.get(timeout=PING_SECONDS)
+                    item = sub.get(timeout=PING_SECONDS)
                 except queue.Empty:
                     item = ('ping', '{}')
         except OSError:

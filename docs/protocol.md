@@ -67,8 +67,9 @@ segments.
 | 3.4 | mixer → client | A piece of a file |
 | 4.2 | mixer → client | One parameter value, unsolicited |
 | 5.1 | both | Parameter changes |
-| 6.1 | client → mixer | Poll request |
-| 7.1 | mixer → client | Poll reply |
+| 6.1 | client → mixer | Poll: a request for meter levels |
+| 7.1 | mixer → client | The levels asked for |
+| 9.1 | mixer → client | Seen once on a real mixer. Touchmix-Revive reads it as the new value of a text parameter, such as a song title. This project ignores it |
 
 ### Hello (1.3)
 
@@ -232,12 +233,58 @@ instead.
 
 ### Poll (6.1 / 7.1)
 
-The official app sends a 52-byte request every 100 ms: a sequence number, a
-length, and a fixed body (`03 00 0a 00 03 00` followed by eight entries
-`00 NN 01 00`). The mixer replies with the sequence number and a list of
-floats. These are probably meter levels; they have not been decoded. This
-project sends the request as captured, mainly as a keep-alive, and shows the
-raw reply at `/api/debug`.
+A poll asks for meter levels. Touchmix-Revive worked this out (its
+RESEARCH.md, "Meters"), with a synthesizer on two inputs of its mixer.
+
+```
+request (6.1):  u32 sequence number
+                u32 length of what follows, plus 2
+                03 00 0a 00 03 00
+                one entry of four bytes for each level wanted
+
+reply (7.1):    u32 the request's sequence number
+                u16 number of bytes that follow
+                f32 Main left
+                f32 Main right
+                f32 one level for each entry, in the request's order
+```
+
+The entry `00 kk 01 00` asks for the level of input kk + 1, measured before
+that input's fader and mute. Main's two levels are after Main's fader and
+mute, and come with every reply, asked for or not. A level is a linear
+amplitude: 1.0 is full scale (0 dBFS) and 0.0 is silence, so
+dB = 20 · log10(level).
+
+The official app's 52-byte poll has eight entries, for inputs 1 to 8, and
+its reply is 46 bytes: 4 + 2 + 10 levels. The app sends about one poll every
+80 ms and takes turns between three requests: that one, one with no entries
+(Main only), and one with the entries `00 00 0f 00` and `0a 00 0f 00`, which
+nobody has decoded.
+
+This project sends two requests in turn, one every 100 ms: the app's own for
+inputs 1 to 8, and the same message with the entries for inputs 9 to 16
+(`kk` = 8…15). Touchmix-Revive's client does the same and a TouchMix-16 on
+firmware 3.0.9551 answers it. Nothing else is asked: entries past input 16
+gave Touchmix-Revive silence and one value that is no input level, and a
+mixer is no place to try things. If the mixer does not answer the second
+request, the bridge stops sending it for the rest of the run. Before the
+mixer's settings have arrived, and with `--no-meters`, only the first
+request is sent; the poll is also what keeps the session alive.
+
+What a real mixer's replies looked like to a version that read them wrong is
+worth keeping, because it confirms the layout from a second mixer. Up to
+0.1.7 the bridge took the levels to start at byte 8 of the reply, two bytes
+late. With a signal on one input at a time, the value in that input's place
+was mostly zero and now and then huge or tiny, for example
+-6.901515719015995e+28, which is `00 00 5f ef` in the reply. Those are the
+upper half of one level (zero: the input before it was silent) and the lower
+half of the next: the sixteen bits of a level that change the most. Read
+from byte 6, the same bytes are Main left and right followed by one sensible
+level per input. Inputs 9 to 16 never showed anything because they were
+never asked for.
+
+`/api/debug` gives, under `meters`, the levels in dBFS, the sizes of the
+replies seen, and the last reply in hexadecimal, grouped as above.
 
 ## Values on the wire
 
@@ -281,7 +328,14 @@ this project.
 ## Not known
 
 * What message 2.2 means.
-* What the poll reply contains, and how meters are selected.
+* How the meters of anything but Main and inputs 1 to 16 are asked for: the
+  aux outputs, the stereo inputs, playback, the FX returns. The official
+  app's third request (see Poll) probably belongs here.
+* How levels in dBFS sit against the marks on the mixer's own meters.
+* Why a real mixer once answered with a reply that held no levels (seen by
+  0.1.7 as an empty list, with one input at full level).
+* What message 9.1 is on this mixer. One arrived in a session; Touchmix-Revive
+  reads it as the new value of a text parameter, such as a song title.
 * How scenes are recalled and how the recorder is driven (the `Global >
   FileMan` parameters look related).
 * Whether the mixer echoes a change back to the client that made it.

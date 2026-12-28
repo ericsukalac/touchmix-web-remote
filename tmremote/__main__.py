@@ -151,6 +151,9 @@ def main(argv=None, stop=None):
     ap.add_argument('--discover', action='store_true', help='list the mixers found on the network, then exit')
     ap.add_argument('--dump-config', metavar='FILE',
                     help='save the config the mixer sends (passwords removed), for troubleshooting')
+    ap.add_argument('--no-meters', action='store_true',
+                    help='show no level meters, and ask the mixer for nothing beyond what versions before '
+                         '0.1.8 asked it')
     ap.add_argument('--log', metavar='FILE',
                     help='write a detailed log to FILE. With --ipad this is on by default, '
                          'as %s beside the program' % LOG_NAME)
@@ -183,7 +186,7 @@ def serve(args, stop):
     host = port = fallback = demo = None
     if args.demo:
         from .demo import DemoMixer
-        demo = DemoMixer()
+        demo = DemoMixer(lively=True)
         host, port = demo.host, demo.port
         say('Demo mode: talking to a simulated mixer. Nothing here reaches a real one.')
     elif args.host:
@@ -199,7 +202,7 @@ def serve(args, stop):
         say('The mixer has trouble with punctuation in device names; using "%s" instead of "%s".'
             % (name or 'the default name', args.name))
     link = MixerLink(host=host, port=port, client_name=name, dump_config=args.dump_config,
-                     fallback_host=fallback)
+                     fallback_host=fallback, meters=not args.no_meters)
     if args.http_port is not None:
         ports = [args.http_port]
     elif args.ipad:

@@ -8,6 +8,7 @@ the full state from the mixer; nothing a browser sent is ever replayed.
 import collections
 import json
 import logging
+import math
 import queue
 import re
 import socket
@@ -36,6 +37,14 @@ CHANGES_SHOWN = 8          # controls named in one such line
 HEARD_VALUES = 6           # values of one unused parameter given in one line
 HEARD_LINES = 30           # lines one unused parameter is named in per session; after that it is left out
 
+METER_MAX = 100.0          # a level above this (+40 dBFS) is no level: the reply was not read right
+METER_GIVE_UP = 20         # requests for inputs 9 to 16 without one usable answer, before they stop
+METER_SIGNAL = -60.0       # dBFS, the bottom of the page's meter; below this the log does not count it as signal
+METER_LOG_EVERY = 30.0     # while there is signal, the log notes the highest levels this often
+POLLS_KEPT = 64            # polls whose answer is still waited for
+ODD_LOGGED = 5             # poll replies that could not be read, given in the log per session
+EVENTS_KEPT = 2000         # events waiting for one browser; more than this and it has stopped reading
+
 
 def safe_client_name(name):
     """A device name the mixer accepts. QSC warns that apostrophes, dashes and
@@ -50,17 +59,49 @@ def default_client_name():
 
 
 class Subscriber:
-    """One browser's event stream."""
+    """One browser's event stream: events, in order, and the meter levels.
+
+    Levels do not queue up. Only the newest are kept, and they go out when
+    no event is waiting, so a browser that reads slowly, or not at all for a
+    while, misses levels and nothing else."""
 
     def __init__(self):
-        self.q = queue.Queue(maxsize=2000)
+        self._cond = threading.Condition()
+        self._events = collections.deque()
+        self._levels = None          # the newest levels not sent yet, as JSON
 
     def put(self, item):
-        try:
-            self.q.put_nowait(item)
+        """Add an event (None ends the stream). False if too many are waiting."""
+        with self._cond:
+            if len(self._events) >= EVENTS_KEPT:
+                return False
+            self._events.append(item)
+            self._cond.notify()
             return True
-        except queue.Full:
-            return False
+
+    def put_levels(self, data):
+        with self._cond:
+            self._levels = data
+            self._cond.notify()
+
+    def end(self):
+        """Drop what is waiting and end the stream."""
+        with self._cond:
+            self._events.clear()
+            self._levels = None
+            self._events.append(None)
+            self._cond.notify()
+
+    def get(self, timeout=None):
+        """The next thing to send: an event, or else the newest levels as a
+        'meters' event. Raises queue.Empty when the time is up."""
+        with self._cond:
+            if not self._cond.wait_for(lambda: self._events or self._levels is not None, timeout):
+                raise queue.Empty
+            if self._events:
+                return self._events.popleft()
+            data, self._levels = self._levels, None
+            return 'meters', data
 
 
 class MixerLink:
@@ -71,9 +112,11 @@ class MixerLink:
     3.12, `_handle` in 3.13), and a subclass that happens to use one of them
     breaks on exactly those versions."""
 
-    def __init__(self, host=None, port=None, client_name=None, dump_config=None, fallback_host=None):
+    def __init__(self, host=None, port=None, client_name=None, dump_config=None, fallback_host=None,
+                 meters=True):
         """host: the mixer's address, if known. fallback_host: where to look
-        when no address was given and discovery finds nothing."""
+        when no address was given and discovery finds nothing. meters: show
+        levels, and ask the mixer for those of inputs 9 to 16 as well."""
         self._thread = threading.Thread(target=self.run, name='mixer-link', daemon=True)
         self.host, self.port, self.fallback_host = host, port, fallback_host
         self.client_name = client_name or default_client_name()
@@ -85,7 +128,19 @@ class MixerLink:
                        'access': 'unknown', 'accessList': [], 'detail': ''}
         self.subscribers = set()
         self.debug = {'poll_reply': None, 'poll_replies': 0, 'messages': collections.Counter(),
-                      'unknown_ids': collections.Counter(), 'sets_sent': 0}
+                      'unknown_ids': collections.Counter(), 'sets_sent': 0,
+                      'poll_sizes': collections.Counter(), 'poll_odd': 0, 'poll_odd_reply': None}
+
+        self.meters = bool(meters)
+        self.levels = {}             # channel key -> dBFS; 'main' -> [left, right]. Not there: silent
+        self._inputs = frozenset()   # the numbers of the mixer's inputs, from its settings
+        self._more_off = None        # why inputs 9 to 16 are no longer asked for, once they are not
+        self._polls = {}             # sequence number -> which of P.METER_BANKS that poll asked for
+        self._asked = [0, 0]         # polls sent for each bank, this session
+        self._answered = [0, 0]      # and usable answers to them
+        self._replies_before = 0     # poll replies there had been when inputs 9 to 16 were first asked for
+        self._odd_logged = 0
+        self._peaks = {}             # for the log: channel key -> [highest levels] since they were last told
 
         self._pending = collections.OrderedDict()    # param_id -> value, waiting to be sent
         self._wake = threading.Event()
@@ -131,7 +186,17 @@ class MixerLink:
     def _snapshot(self):
         return {'status': self.status,
                 'layout': self.layout.layout if self.layout else None,
-                'values': {str(k): v for k, v in self.layout.values.items()} if self.layout else {}}
+                'values': {str(k): v for k, v in self.layout.values.items()} if self.layout else {},
+                'metered': self._metered(), 'meters': self.levels}
+
+    def _metered(self):
+        """The channels the page draws a meter for: key -> how many bars. Call with the lock held."""
+        if not self.meters or self.layout is None:
+            return {}
+        metered = {'main': 2} if any(ch['key'] == 'main' for ch in self.layout.layout['channels']) else {}
+        for bank in self._banks():
+            metered.update(('in%d' % n, 1) for n in P.METER_BANKS[bank] if n in self._inputs)
+        return metered
 
     def _publish(self, event, data):
         """Call with self.lock held."""
@@ -140,9 +205,7 @@ class MixerLink:
             if not sub.put(item):
                 # a browser that stopped reading: drop it, it will reconnect and resync
                 self.subscribers.discard(sub)
-                with sub.q.mutex:
-                    sub.q.queue.clear()
-                sub.put(None)
+                sub.end()
 
     def _set_status(self, **changes):
         with self.lock:
@@ -298,20 +361,173 @@ class MixerLink:
             subs, self.subscribers = list(self.subscribers), set()
         for sub in subs:
             if not sub.put(None):
-                with sub.q.mutex:
-                    sub.q.queue.clear()
-                sub.put(None)
+                sub.end()
 
     def debug_info(self):
         with self.lock:
             d = self.debug
-            return {'status': self.status,
-                    'poll_replies': d['poll_replies'], 'last_poll_reply': d['poll_reply'],
+            if not self.meters:
+                more = 'not asked for: started with --no-meters'
+            elif self._more_off:
+                more = 'no longer asked for: ' + self._more_off
+            elif self.layout is None:
+                more = 'not asked for until the mixer has sent its settings'
+            elif 1 not in self._banks():
+                more = 'not asked for: the mixer has no such inputs'
+            else:
+                more = 'asked for'
+            # In the order someone looking into the meters needs it: the page shows the top of this.
+            meters = {'shown': self.meters,
+                      'inputs_9_to_16': more,
+                      'asked_this_session': {'1-8': self._asked[0], '9-16': self._asked[1]},
+                      'answered_this_session': {'1-8': self._answered[0], '9-16': self._answered[1]},
+                      'replies_not_understood': d['poll_odd'],
+                      'reply_sizes': {str(size): n for size, n in sorted(d['poll_sizes'].items())},
+                      'last_reply': self._reply_text(d['poll_reply']),
+                      'last_reply_not_understood': self._reply_text(d['poll_odd_reply']),
+                      'levels_dbfs': dict(self.levels)}
+            return {'meters': meters, 'status': self.status,
+                    'poll_replies': d['poll_replies'],
                     'messages': {'%d.%d' % k: v for k, v in d['messages'].items()},
                     'unknown_param_updates': dict(d['unknown_ids'].most_common(40)),
                     'sets_sent': d['sets_sent'],
                     'controls': len(self.layout.curves) if self.layout else 0,
                     'skipped_controls': self.layout.skipped[:40] if self.layout else []}
+
+    # ------------------------------------------------------------ meters
+
+    def _banks(self):
+        """Which of P.METER_BANKS are asked for. Call with the lock held.
+
+        Inputs 1 to 8 always: that poll is the official app's own, and it is
+        what keeps the session alive. Inputs 9 to 16 only for a mixer that
+        has them, and only until it turns out not to answer."""
+        if self.meters and self._more_off is None and self.layout is not None \
+                and self._inputs.intersection(P.METER_BANKS[1]):
+            return (0, 1)
+        return (0,)
+
+    def _ask(self, seq):
+        """The inputs the poll numbered `seq` asks for. Noted, for the answer
+        tells only the number."""
+        with self.lock:
+            banks = self._banks()
+            bank = banks[seq % len(banks)]
+            if bank and self._answered[1] == 0:
+                if self._asked[1] == 0:
+                    self._replies_before = self.debug['poll_replies']
+                elif self._asked[1] >= METER_GIVE_UP \
+                        and self.debug['poll_replies'] - self._replies_before >= METER_GIVE_UP // 2:
+                    # replies do come in meanwhile, so the link is fine: it is these requests
+                    self._give_up('the mixer gave no usable answer to %d requests' % self._asked[1])
+                    bank = 0
+            self._polls[seq] = bank
+            self._polls.pop(seq - POLLS_KEPT, None)
+            self._asked[bank] += 1
+            return P.METER_BANKS[bank]
+
+    def _give_up(self, why, tell_page=True):
+        """Stop asking for inputs 9 to 16 until the program is started again.
+        Call with the lock held."""
+        self._more_off = why
+        log.warning('levels of inputs 9 to 16: %s. Not asking for them again in this run', why)
+        if tell_page and self.layout is not None:
+            self._publish('init', self._snapshot())      # the page takes those meters away
+
+    def _set_levels(self, levels):
+        """Call with the lock held."""
+        if levels != self.levels:
+            self.levels = levels
+            data = json.dumps(levels, separators=(',', ':'))
+            for sub in self.subscribers:
+                sub.put_levels(data)
+
+    def _take_levels(self, payload):
+        """Read a poll reply. One that cannot be read is counted, kept for
+        /api/debug and otherwise ignored: meters must never cost the session."""
+        d = self.debug
+        try:
+            seq, levels = P.parse_poll_reply(payload)
+        except P.ProtocolError:
+            seq, levels = None, []
+        with self.lock:
+            d['poll_replies'] += 1
+            d['poll_sizes'][len(payload)] += 1
+            d['poll_reply'] = payload
+            bank = self._polls.pop(seq, None)
+            if bank is None and len(self._banks()) == 1:
+                bank = 0                    # only one thing is asked for, so this answers it
+            inputs = P.METER_BANKS[bank] if bank is not None else ()
+            if not inputs or len(levels) != P.METER_FIXED + len(inputs) \
+                    or not all(math.isfinite(v) and 0 <= v <= METER_MAX for v in levels):
+                d['poll_odd'] += 1
+                d['poll_odd_reply'] = payload
+                if self._odd_logged < ODD_LOGGED:
+                    self._odd_logged += 1
+                    log.debug('poll reply not understood (%d bytes, asked for %s): %s', len(payload),
+                              'inputs %d to %d' % (inputs[0], inputs[-1]) if inputs else 'nothing known',
+                              self._reply_text(payload))
+                return
+            self._answered[bank] += 1
+            if self._answered[bank] == 1:
+                log.info('the mixer reports levels: Main and inputs %d to %d', inputs[0], inputs[-1])
+            if not self.meters:
+                return
+            new = dict(self.levels)
+            new['main'] = [P.level_db(levels[0]), P.level_db(levels[1])]
+            for n, level in zip(inputs, levels[P.METER_FIXED:]):
+                if n in self._inputs:
+                    new['in%d' % n] = P.level_db(level)
+            for key in ['main'] + ['in%d' % n for n in inputs if n in self._inputs]:
+                now = new[key] if key == 'main' else [new[key]]
+                if max(now) >= METER_SIGNAL:
+                    self._peaks[key] = [max(pair) for pair in zip(self._peaks.get(key, now), now)]
+            self._set_levels(new)
+
+    @staticmethod
+    def _reply_text(payload):
+        """A poll reply as hexadecimal: its number, the size it states, then
+        four bytes to a group, which is one level."""
+        if payload is None:
+            return None
+        shown = payload[:206]
+        parts = [shown[:4].hex(), shown[4:6].hex()] + [shown[at:at + 4].hex() for at in range(6, len(shown), 4)]
+        return '%d bytes: %s%s' % (len(payload), ' '.join(part for part in parts if part),
+                                   ' ...' if len(payload) > len(shown) else '')
+
+    def _tell_levels(self):
+        """One log line with the highest levels since the last one, when
+        there was any signal. Something to hold against the mixer's own meters."""
+        with self.lock:
+            peaks, self._peaks = self._peaks, {}
+        if not peaks:
+            return
+        try:
+            keys = sorted(peaks, key=lambda key: (key != 'main', int(key[2:]) if key != 'main' else 0))
+            log.debug('levels in dBFS, the highest since the last such line: %s', ', '.join(
+                '%s %s' % (key, '/'.join('%.1f' % v for v in peaks[key])) for key in keys))
+        except Exception:                   # for the log only
+            log.debug('could not tell the levels', exc_info=True)
+
+    def _meters_start(self):
+        with self.lock:
+            self._polls.clear()
+            self._asked, self._answered = [0, 0], [0, 0]
+            self._odd_logged = 0
+            self._peaks = {}
+            self._set_levels({})
+
+    def _meters_end(self):
+        self._tell_levels()
+        with self.lock:
+            asked_to_close = self._sock is None        # reconnect() or stop(), not the mixer or the network
+            if self._more_off is None and not self._answered[1] \
+                    and self._asked[1] >= (3 if asked_to_close else 1):
+                # The mixer never answered such a request in this session. Better without those
+                # meters than to ask a mixer again that may not like the question.
+                self._give_up('the connection ended before the mixer answered one', tell_page=False)
+            self._polls.clear()
+            self._set_levels({})
 
     # ------------------------------------------------------------ session
 
@@ -442,6 +658,7 @@ class MixerLink:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
 
         self._poll_seen = False
+        self._meters_start()
         splitter = P.Splitter()
         backlog = []
         while not backlog:                       # the mixer greets first
@@ -497,12 +714,14 @@ class MixerLink:
                 pass
             writer.join(2.0)
             self._tell_changes()
+            self._meters_end()
 
     def _writer(self, sock, closed):
         """Sends polls and queued parameter changes. Changes to the same
         control are merged, and each message stays small (see MAX_ENTRIES)."""
         seq, next_poll, last_set = 1, 0.0, 0.0
         next_told = time.monotonic() + CHANGES_EVERY
+        next_levels = time.monotonic() + METER_LOG_EVERY
         try:
             while not closed.is_set():
                 self._wake.wait(0.02)
@@ -511,6 +730,9 @@ class MixerLink:
                 if now >= next_told:
                     self._tell_changes()
                     next_told = now + CHANGES_EVERY
+                if now >= next_levels:
+                    self._tell_levels()
+                    next_levels = now + METER_LOG_EVERY
                 if now - last_set >= SET_INTERVAL:
                     with self.lock:
                         batch = []
@@ -521,7 +743,7 @@ class MixerLink:
                         self.debug['sets_sent'] += 1
                         last_set = now
                 if now >= next_poll:
-                    self._send(sock, P.poll(seq))
+                    self._send(sock, P.poll(seq, self._ask(seq)))
                     seq += 1
                     next_poll = now + POLL_INTERVAL
         except OSError:
@@ -541,10 +763,8 @@ class MixerLink:
         elif kind == P.STATUS:
             self._incoming([P.parse_status(payload)])
         elif kind == P.POLL_RESP:
-            _, values = P.parse_poll_reply(payload)
             self._poll_seen = True
-            self.debug['poll_replies'] += 1
-            self.debug['poll_reply'] = [round(v, 4) for v in values]
+            self._take_levels(payload)
         elif kind == P.FILE:
             self._file_chunk(payload, files)
 
@@ -614,6 +834,8 @@ class MixerLink:
                         len(layout.skipped), layout.skipped[0])
         with self.lock:
             self.layout = layout
+            self._inputs = frozenset(int(ch['key'][2:]) for ch in layout.layout['channels']
+                                     if re.match(r'in\d+$', ch['key']))
             self._pending.clear()
             self._heard.clear()
             self._heard_lines.clear()

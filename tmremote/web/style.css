@@ -300,6 +300,44 @@ body.mix-aux #strips .fader .cap, body.mix-fx #strips .fader .cap {
 }
 .fader.drag .cap { box-shadow: 0 0 0 3px rgba(255,255,255,.35), 0 3px 8px rgba(0,0,0,.6); }
 
+/* The level meter at the right of a fader. Each bar is the whole scale in
+   colour; .dark covers the part above the level. */
+.fader .meter {
+  position: absolute;
+  top: calc(var(--cap-h) / 2);
+  bottom: calc(var(--cap-h) / 2);
+  right: 0;
+  display: flex;
+  gap: 1px;
+  pointer-events: none;
+}
+.meter .bar {
+  position: relative;
+  width: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: linear-gradient(to top, var(--on) 0, var(--on) 70%, #e8c12f 70%, #e8c12f 90%, var(--mute) 90%);
+  box-shadow: 0 0 0 1px var(--line);
+}
+.meter .bar .dark {
+  position: absolute;
+  inset: 0;
+  background: #07090b;
+  transform-origin: 50% 0;
+  transform: scaleY(calc(1 - var(--m, 0)));
+  transition: transform .12s linear;
+}
+.meter .bar.over { box-shadow: 0 0 0 1px var(--mute); }
+.strip .level {
+  flex: none;
+  height: 16px;
+  text-align: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
 .strip .db {
   flex: none;
   height: 20px;

@@ -6,7 +6,9 @@ so they need no hardware:
 import http.client
 import json
 import logging
+import math
 import os
+import queue
 import re
 import signal
 import socket
@@ -24,7 +26,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 
 from tmremote import __version__, curves, discover, model, protocol as P, runner      # noqa: E402
 from tmremote.demo import DemoMixer                              # noqa: E402
-from tmremote.link import MixerLink, default_client_name, safe_client_name    # noqa: E402
+from tmremote import link as link_module                         # noqa: E402
+from tmremote.link import MixerLink, Subscriber, default_client_name, safe_client_name    # noqa: E402
 from tmremote.server import WebUI                                # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
@@ -172,6 +175,48 @@ class ProtocolTest(unittest.TestCase):
         msg = P.poll(7)
         self.assertEqual(len(msg), 52)
         self.assertEqual(struct.unpack_from('<HHHI', msg), (6, 1, 52, 7))
+
+    def test_poll_for_inputs_9_to_16_differs_only_in_the_input_numbers(self):
+        first, second = P.poll(7), P.poll(7, P.METER_BANKS[1])
+        self.assertEqual(first, P.poll(7, range(1, 9)))
+        self.assertEqual(first[14:], bytes.fromhex('03000a000300' + ''.join('00%02x0100' % n for n in range(8))))
+        self.assertEqual(second[14:], bytes.fromhex('03000a000300' + ''.join('00%02x0100' % n for n in range(8, 16))))
+        self.assertEqual((len(second), second[:20]), (52, first[:20]))
+        self.assertEqual(P.parse_poll_request(second[6:]), (7, list(range(9, 17))))
+
+    def test_meter_request_names_eight_inputs_and_none_past_16(self):
+        # nothing else has been seen to work on a real mixer
+        for inputs in (range(1, 8), range(1, 10), range(10, 18), range(0, 8), [], [1.0] * 8):
+            with self.assertRaises(ValueError, msg=inputs):
+                P.poll(1, inputs)
+
+    def test_poll_reply_is_main_left_and_right_and_a_level_for_each_input(self):
+        levels = [0.5, 0.25] + [n / 16 for n in range(8)]
+        payload = struct.pack('<IH10f', 77, 40, *levels)
+        self.assertEqual(len(payload), 46)
+        self.assertEqual(P.parse_poll_reply(payload), (77, levels))
+        # whole levels only, and nothing past the size the reply states
+        self.assertEqual(P.parse_poll_reply(payload[:-1]), (77, levels[:-1]))
+        self.assertEqual(P.parse_poll_reply(payload + b'\x01\x02\x03\x04\x05'), (77, levels))
+        self.assertEqual(P.parse_poll_reply(struct.pack('<IH', 3, 0)), (3, []))
+        with self.assertRaises(P.ProtocolError):
+            P.parse_poll_reply(b'\x01\x00\x00\x00\x28')
+
+    def test_poll_reply_as_versions_before_0_1_8_misread_it(self):
+        # A real TouchMix-16 with a signal on input 2 only. Earlier versions took the levels to
+        # start two bytes late, and showed -6.901515719015995e+28 in third place for this reply:
+        # the lower half of input 2's level, read as the upper half of a number.
+        level = struct.unpack('<f', bytes.fromhex('5fef803e'))[0]
+        payload = struct.pack('<IH10f', 9, 40, 0, 0, 0, level, 0, 0, 0, 0, 0, 0)
+        self.assertEqual(struct.unpack_from('<9f', payload, 8)[2], -6.901515719015995e+28)
+        seq, levels = P.parse_poll_reply(payload)
+        self.assertEqual(levels[3], level)
+        self.assertAlmostEqual(level, 0.2518, places=4)
+        self.assertEqual(P.level_db(level), -12.0)
+
+    def test_levels_in_db(self):
+        self.assertEqual([P.level_db(v) for v in (1.0, 0.5, 0.1, 2.0, 1e-5)], [0.0, -6.0, -20.0, 6.0, -100.0])
+        self.assertEqual([P.level_db(v) for v in (0.0, -0.0, 1e-9, -1.0, float('nan'))], [-120.0] * 5)
 
     def test_splitter_handles_any_segmentation(self):
         stream = P.hello('a', 'b') + P.param_set([(1, 0.5), (2, 1.0)]) + P.poll(1)
@@ -457,7 +502,7 @@ class LinkTest(unittest.TestCase):
         self.link = MixerLink(host=self.demo.host, port=self.demo.port, client_name='Test-Client')
         self.link.start()
         self.addCleanup(self.demo.close)
-        self.addCleanup(self.link.stop)
+        self.addCleanup(self.link.stop, 3.0)        # and wait: a link that is still ending writes to the log
 
     def channel(self, key):
         return [c for c in self.link.layout.layout['channels'] if c['key'] == key][0]
@@ -497,7 +542,7 @@ class LinkTest(unittest.TestCase):
         sub, first = self.link.subscribe()
         self.assertEqual(json.loads(first[1])['values'][str(phantom)], 0.0)
         self.demo.push(phantom, 1.0)
-        event, data = sub.q.get(timeout=3)
+        event, data = sub.get(timeout=3)
         self.assertEqual((event, json.loads(data)['v']), ('set', {str(phantom): 1.0}))
         self.assertEqual(self.link.debug['unknown_ids'].get(phantom, 0), 0)
         # off from the page: one entry for that parameter, a plain 0, and nothing else
@@ -519,7 +564,7 @@ class LinkTest(unittest.TestCase):
         sub, first = self.link.subscribe()
         self.assertEqual(json.loads(first[1])['values'][str(switch)], 1.0)
         self.demo.push(switch, 0.0)
-        event, data = sub.q.get(timeout=3)
+        event, data = sub.get(timeout=3)
         self.assertEqual((event, json.loads(data)['v']), ('set', {str(switch): 0.0}))
         self.assertEqual(self.link.debug['unknown_ids'].get(switch, 0), 0)
         fader = self.channel('main')['strip']['f']
@@ -601,7 +646,7 @@ class LinkTest(unittest.TestCase):
         self.assertIsNotNone(json.loads(first[1])['layout'])
         fader = self.channel('in9')['strip']['f']
         self.demo.push(fader, 0.33)
-        event, data = sub.q.get(timeout=3)
+        event, data = sub.get(timeout=3)
         self.assertEqual(event, 'set')
         self.assertEqual(json.loads(data), {'v': {str(fader): 0.33}, 'src': None})
         self.assertEqual(self.link.layout.values[fader], 0.33)
@@ -611,7 +656,7 @@ class LinkTest(unittest.TestCase):
         sub, _ = self.link.subscribe()
         mute = self.channel('in3')['strip']['m']
         self.link.set([(mute, 1)], 'tablet-a')
-        self.assertEqual(json.loads(sub.q.get(timeout=3)[1]), {'v': {str(mute): 1.0}, 'src': 'tablet-a'})
+        self.assertEqual(json.loads(sub.get(timeout=3)[1]), {'v': {str(mute): 1.0}, 'src': 'tablet-a'})
 
     def test_reload_reads_back_what_was_written(self):
         wait_for(lambda: online(self.link))
@@ -647,6 +692,231 @@ class LinkTest(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual([k for k, _ in self.demo.received if k == P.PARAM_SET], [])
         self.assertEqual(self.demo.value('In 5', 'Control', 'Fader'), -8)
+
+
+class SubscriberTest(unittest.TestCase):
+
+    def test_events_come_in_order_and_before_the_levels(self):
+        sub = Subscriber()
+        sub.put_levels('{"in1":-3.0}')
+        sub.put(('set', 'a'))
+        sub.put(('set', 'b'))
+        self.assertEqual([sub.get(0.1) for _ in range(3)], [('set', 'a'), ('set', 'b'), ('meters', '{"in1":-3.0}')])
+        with self.assertRaises(queue.Empty):
+            sub.get(0.05)
+
+    def test_levels_do_not_queue_up(self):
+        sub = Subscriber()
+        for n in range(5000):
+            sub.put_levels('{"in1":%d}' % -n)
+        self.assertEqual(sub.get(0.1), ('meters', '{"in1":-4999}'))
+        with self.assertRaises(queue.Empty):
+            sub.get(0.05)
+
+    def test_a_browser_that_stopped_reading_is_told_to_start_over(self):
+        sub = Subscriber()
+        while sub.put(('set', 'x')):
+            pass
+        sub.put_levels('{}')
+        sub.end()
+        self.assertIsNone(sub.get(0.1))
+        with self.assertRaises(queue.Empty):
+            sub.get(0.05)
+
+    def test_a_waiting_reader_is_woken(self):
+        sub, got = Subscriber(), []
+        reader = threading.Thread(target=lambda: got.append(sub.get(5)), daemon=True)
+        reader.start()
+        time.sleep(0.05)
+        sub.put_levels('{}')
+        reader.join(2)
+        self.assertEqual(got, [('meters', '{}')])
+
+
+class MeterTest(unittest.TestCase):
+
+    SILENT = -120.0
+
+    def start(self, demo=None, **options):
+        self.demo = demo or DemoMixer()
+        self.link = MixerLink(host=self.demo.host, port=self.demo.port, client_name='Test-Client', **options)
+        self.link.start()
+        self.addCleanup(self.demo.close)
+        self.addCleanup(self.link.stop, 3.0)
+        wait_for(lambda: online(self.link), what='link online')
+
+    def asked_for(self, bank):
+        return sum(1 for inputs in list(self.demo.polls) if inputs == list(P.METER_BANKS[bank]))
+
+    def test_levels_reach_the_page_in_dbfs(self):
+        demo = DemoMixer()
+        demo.levels.update({'main': (1.0, 0.5), 3: 0.1, 12: 0.001})
+        self.start(demo)
+        wait_for(lambda: len(self.link.levels) == 17, what='levels of Main and sixteen inputs')
+        expected = dict({'in%d' % n: self.SILENT for n in range(1, 17)}, main=[0.0, -6.0], in3=-20.0, in12=-60.0)
+        self.assertEqual(self.link.levels, expected)
+
+        sub, first = self.link.subscribe()
+        snapshot = json.loads(first[1])
+        self.assertEqual(snapshot['meters'], expected)
+        self.assertEqual(snapshot['metered'], dict({'in%d' % n: 1 for n in range(1, 17)}, main=2))
+        demo.levels[5] = 0.5
+        event, data = sub.get(timeout=3)
+        self.assertEqual((event, json.loads(data)), ('meters', dict(expected, in5=-6.0)))
+        with self.assertRaises(queue.Empty):
+            sub.get(timeout=0.5)            # nothing changes, so nothing is sent
+
+    def test_both_halves_of_the_inputs_are_asked_for_in_turn_with_the_app_s_own_message(self):
+        self.start()
+        wait_for(lambda: self.asked_for(1) >= 3, what='polls for inputs 9 to 16')
+        polls = list(self.demo.polls)
+        self.assertTrue(all(inputs in (list(range(1, 9)), list(range(9, 17))) for inputs in polls), polls)
+        later = polls[polls.index(list(range(9, 17))):]
+        self.assertTrue(all(a != b for a, b in zip(later, later[1:])), later)
+        sent = [payload for kind, payload in list(self.demo.received) if kind == P.POLL_REQ]
+        self.assertEqual({len(payload) for payload in sent}, {46})          # 52 bytes with the header
+        with self.link.lock:
+            self.assertEqual(self.link._banks(), (0, 1))
+            layout, self.link.layout = self.link.layout, None
+            try:
+                # until the mixer's settings are in, only what the official app asks
+                self.assertEqual(self.link._banks(), (0,))
+            finally:
+                self.link.layout = layout
+        info = self.link.debug_info()['meters']
+        self.assertEqual(info['inputs_9_to_16'], 'asked for')
+        self.assertEqual(info['replies_not_understood'], 0)
+        self.assertEqual(list(info['reply_sizes']), ['46'])
+        self.assertTrue(info['last_reply'].startswith('46 bytes: '), info['last_reply'])
+
+    def test_a_mixer_that_does_not_answer_for_inputs_9_to_16_is_asked_no_more(self):
+        demo = DemoMixer(meters=range(1, 9))
+        demo.levels[2] = 0.5
+        with mock.patch.object(link_module, 'POLL_INTERVAL', 0.01), self.assertLogs('tmremote', 'WARNING') as logs:
+            self.start(demo)
+            wait_for(lambda: self.link._more_off, what='giving up on inputs 9 to 16')
+        self.assertIn('levels of inputs 9 to 16: the mixer gave no usable answer to 20 requests', logs.output[0])
+        self.assertEqual(self.asked_for(1), link_module.METER_GIVE_UP)
+        time.sleep(0.5)
+        self.assertEqual(self.asked_for(1), link_module.METER_GIVE_UP)
+        self.assertTrue(online(self.link))
+        wait_for(lambda: self.link.levels.get('in2') == -6.0, what='inputs 1 to 8 still metered')
+        self.assertNotIn('in9', self.link.levels)
+        sub, first = self.link.subscribe()
+        self.assertEqual(sorted(json.loads(first[1])['metered']), sorted(['main'] + ['in%d' % n for n in range(1, 9)]))
+        self.assertIn('no longer asked for', self.link.debug_info()['meters']['inputs_9_to_16'])
+
+    def test_a_mixer_that_hangs_up_when_asked_for_inputs_9_to_16_is_asked_no_more(self):
+        class Touchy(DemoMixer):
+            def _poll_reply(self, payload):
+                if P.parse_poll_request(payload)[1][0] > 8:
+                    self.polls.append(P.parse_poll_request(payload)[1])
+                    raise OSError('that was too much for it')
+                return super()._poll_reply(payload)
+
+        with self.assertLogs('tmremote', 'WARNING') as logs:
+            self.start(Touchy())
+            wait_for(lambda: self.link._more_off, what='giving up on inputs 9 to 16')
+            wait_for(lambda: online(self.link) and self.link._answered[0] > 5, timeout=12, what='link back online')
+        self.assertTrue(any('the connection ended before the mixer answered one' in line for line in logs.output))
+        self.assertLessEqual(self.asked_for(1), 2)
+        asked = self.asked_for(1)
+        time.sleep(0.6)
+        self.assertEqual(self.asked_for(1), asked)
+        self.assertTrue(online(self.link))
+
+    def test_started_without_meters_it_asks_what_it_always_asked_and_shows_none(self):
+        demo = DemoMixer()
+        demo.levels.update({'main': (1.0, 1.0), 1: 0.5, 9: 0.5})
+        self.start(demo, meters=False)
+        wait_for(lambda: self.asked_for(0) >= 6, what='polls')
+        self.assertEqual(self.asked_for(1), 0)
+        self.assertEqual(self.link.levels, {})
+        sub, first = self.link.subscribe()
+        snapshot = json.loads(first[1])
+        self.assertEqual((snapshot['metered'], snapshot['meters']), ({}, {}))
+        with self.assertRaises(queue.Empty):
+            sub.get(timeout=0.4)
+        self.assertIn('--no-meters', self.link.debug_info()['meters']['inputs_9_to_16'])
+
+    def test_a_reply_that_cannot_be_read_costs_nothing_and_is_kept_for_the_connection_panel(self):
+        class Odd(DemoMixer):
+            reply = struct.pack('<IH', 0, 40) + struct.pack('<10f', 0, 0, float('nan'), 1e31, -3, *[0] * 5)
+
+            def _poll_reply(self, payload):
+                self.polls.append(P.parse_poll_request(payload)[1])
+                return P.frame(P.POLL_RESP, payload[:4] + self.reply[4:])
+
+        demo = Odd()
+        with mock.patch.object(link_module, 'POLL_INTERVAL', 0.01):
+            self.start(demo)
+            wait_for(lambda: self.link._more_off, what='giving up on inputs 9 to 16')
+        self.assertTrue(online(self.link))
+        self.assertEqual(self.link.levels, {})
+        info = json.loads(json.dumps(self.link.debug_info(), allow_nan=False))['meters']
+        self.assertEqual(info['replies_not_understood'], self.link.debug['poll_odd'])
+        self.assertRegex(info['last_reply_not_understood'],
+                         r'^46 bytes: [0-9a-f]{8} 2800 00000000 00000000 0000c07f [0-9a-f]{8} 000040c0( 00000000){5}$')
+        self.assertIn('no longer asked for', info['inputs_9_to_16'])
+        # short ones too: a reply with no room for its own header, and one with nothing in it
+        for reply in (b'\x01\x02\x03', struct.pack('<IH', 0, 0)):
+            before = self.link.debug['poll_odd']
+            Odd.reply = b'\0\0\0\0' + reply[4:]
+            wait_for(lambda: self.link.debug['poll_odd'] >= before + 3, what='more odd replies')
+        self.assertTrue(online(self.link))
+
+    def test_levels_go_when_the_mixer_does(self):
+        demo = DemoMixer()
+        demo.levels.update({'main': (0.5, 0.5), 4: 0.25})
+        self.start(demo)
+        wait_for(lambda: self.link.levels.get('in4') == -12.0, what='level')
+        sub, _ = self.link.subscribe()
+        demo.close()
+        wait_for(lambda: self.link.status['state'] == 'searching', what='link noticing the mixer is gone')
+        self.assertEqual(self.link.levels, {})
+        events = []
+        try:
+            while True:
+                events.append(sub.get(timeout=0.3))
+        except queue.Empty:
+            pass
+        self.assertIn(('meters', '{}'), events)
+
+    def test_a_mixer_with_eight_inputs_is_asked_for_those_only(self):
+        self.start()
+        with self.link.lock:
+            self.link._inputs = frozenset(range(1, 9))
+        before = self.asked_for(1)
+        time.sleep(0.5)
+        self.assertLessEqual(self.asked_for(1) - before, 1)
+        self.assertEqual(self.link.debug_info()['meters']['inputs_9_to_16'], 'not asked for: the mixer has no such inputs')
+
+    def test_the_log_notes_the_highest_levels(self):
+        demo = DemoMixer()
+        demo.levels.update({'main': (0.5, 0.25), 2: 0.1, 10: 1.0})
+        self.start(demo)
+        wait_for(lambda: len(self.link._peaks) == 3, what='levels')
+        demo.levels[2] = 0.01
+        wait_for(lambda: self.link.levels.get('in2') == -40.0, what='lower level')
+        with self.assertLogs('tmremote', 'DEBUG') as logs:
+            self.link._tell_levels()
+        self.assertEqual(logs.output, ['DEBUG:tmremote:levels in dBFS, the highest since the last such line: '
+                                       'main -6.0/-12.0, in2 -20.0, in10 0.0'])
+
+    def test_the_simulated_band_plays_only_when_asked_to(self):
+        quiet, lively = DemoMixer(), DemoMixer(lively=True)
+        self.addCleanup(quiet.close)
+        self.addCleanup(lively.close)
+        self.assertEqual((quiet.level('main'), quiet.level(1)), ((0.0, 0.0), 0.0))
+        self.assertTrue(0 < lively.level(1) < 1 and all(0 < side < 1 for side in lively.level('main')))
+        self.assertEqual(lively.level(16), 0.0)                 # nothing is plugged in there
+        lively.apply(lively.find('Main', 'Control', 'Mute'), 1)
+        self.assertEqual(lively.level('main'), (0.0, 0.0))      # Main's meter is after its mute; an input's is not
+        self.assertGreater(lively.level(1), 0)
+        reply = lively._poll_reply(P.poll(4, P.METER_BANKS[1])[6:])
+        seq, levels = P.parse_poll_reply(reply[6:])
+        self.assertEqual((seq, len(levels), levels[:2], levels[-1]), (4, 10, [0.0, 0.0], 0.0))
+        self.assertTrue(all(math.isfinite(v) and 0 <= v < 1 for v in levels))
 
 
 class HeardTest(unittest.TestCase):
@@ -748,7 +1018,7 @@ class NoAccessTest(unittest.TestCase):
         link = MixerLink(host=demo.host, port=demo.port, client_name='New-Tablet')
         link.start()
         self.addCleanup(demo.close)
-        self.addCleanup(link.stop)
+        self.addCleanup(link.stop, 3.0)
         wait_for(lambda: online(link))
         self.assertEqual(link.status['access'], 'none')
         fader = [c for c in link.layout.layout['channels'] if c['key'] == 'in1'][0]['strip']['f']
@@ -859,6 +1129,22 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertGreater(info['controls'], 2000)
         self.assertNotIn(b'secret', body)
+        self.assertGreater(info['poll_replies'], 0)
+        self.assertRegex(info['meters']['last_reply'], r'^46 bytes: [0-9a-f]{8} 2800( [0-9a-f]{8}){10}$')
+        self.assertEqual(info['meters']['levels_dbfs']['main'], [-120.0, -120.0])
+
+    def test_levels_come_down_the_event_stream(self):
+        _, next_event = self.events()
+        self.assertEqual(next_event()[0], 'init')
+
+        def silence():
+            self.demo.levels.clear()
+            wait_for(lambda: self.link.levels.get('in2') == -120.0, what='silence again')
+        self.addCleanup(silence)
+        self.demo.levels[2] = 0.5
+        event, data = next_event()
+        self.assertEqual(event, 'meters')
+        self.assertEqual((data['in2'], data['in1'], data['main']), (-6.0, -120.0, [-120.0, -120.0]))
 
 
 class FindWithoutMdnsTest(unittest.TestCase):
@@ -981,7 +1267,7 @@ class FindWithoutMdnsTest(unittest.TestCase):
         link = MixerLink(host='127.0.0.1', client_name='iPad')
         link.scan_range = (self.demo.port - 40, self.demo.port + 40)
         link.start()
-        self.addCleanup(link.stop)
+        self.addCleanup(link.stop, 3.0)
         wait_for(lambda: online(link), timeout=15, what='link online without mDNS or a port')
         self.assertEqual(link.status['mixer']['name'], 'Demo TouchMix')
 
@@ -990,7 +1276,7 @@ class FindWithoutMdnsTest(unittest.TestCase):
         link = MixerLink(client_name='iPad', fallback_host='127.0.0.1')
         link.scan_range = (self.demo.port - 40, self.demo.port + 40)
         link.start()
-        self.addCleanup(link.stop)
+        self.addCleanup(link.stop, 3.0)
         wait_for(lambda: online(link), timeout=15, what='link online through the fallback address')
 
     def test_fruitless_scans_get_rarer_until_someone_asks(self):
@@ -1049,7 +1335,7 @@ class FindWithoutMdnsTest(unittest.TestCase):
             self.assertEqual(said[:4], ['192.0.2.1 did not answer when asked for its mixer service (mDNS)',
                                         'port 42217 at 192.0.2.1: no answer', 'port 54596 at 192.0.2.1: no answer',
                                         'ping 192.0.2.1: no answer'])
-            self.assertEqual(len(said), 4 + 2 * searched)
+            self.assertEqual(len(said), 4 + 2 * searched, said)
 
     def test_search_shows_how_far_it_is(self):
         link = MixerLink(host='192.0.2.1', client_name='iPad')
@@ -1117,7 +1403,7 @@ class AskTheDeviceTest(unittest.TestCase):
                 mock.patch.object(discover, 'locate', side_effect=AssertionError('searched the ports')), \
                 self.assertLogs('tmremote', level='INFO') as logs:
             link.start()
-            self.addCleanup(link.stop)
+            self.addCleanup(link.stop, 3.0)
             wait_for(lambda: online(link), what='link online')
         self.assertIn('the mixer at 127.0.0.1 says its control port is %d' % self.demo.port,
                       [r.getMessage() for r in logs.records])
@@ -1188,7 +1474,9 @@ class SilentDeviceTest(unittest.TestCase):
             self.device.serves.clear()                      # and now the mixer is switched off
             found, notes = self.locate((False, 'no answer'), scan_range=self.around, parallel=60, wide=True)
         self.assertEqual(found, (None, 'silent'))
-        self.assertRegex(notes[-1], r': 0 refused, 121 gave no answer$')
+        # every port around the mixer's, but for the usual ones, which were tried before the search
+        searched = 121 - sum(1 for port in (42217, 54596) if self.around[0] <= port <= self.around[1])
+        self.assertRegex(notes[-1], r': 0 refused, %d gave no answer$' % searched)
 
     def test_ports_of_the_mixer_s_other_services_are_left_alone(self):
         tried = []
@@ -1261,7 +1549,7 @@ class WebUITest(unittest.TestCase):
         ui = WebUI('127.0.0.1', 0, link)
         threading.Thread(target=ui.serve_forever, daemon=True).start()
         self.addCleanup(demo.close)
-        self.addCleanup(link.stop)
+        self.addCleanup(link.stop, 3.0)
         self.addCleanup(ui.stop)
         wait_for(lambda: self.get(ui.port) == 200, what='web UI up')
         first = ui.server
@@ -1696,6 +1984,28 @@ class PackagingTest(unittest.TestCase):
                 self.assertEqual(response.status, 200, path)
                 self.assertIn(marker, response.read(), path)
                 conn.close()
+
+    def test_the_demo_has_moving_meters_and_no_meters_takes_them_away(self):
+        def debug(lines):
+            conn = http.client.HTTPConnection('127.0.0.1', self.url(lines), timeout=5)
+            self.addCleanup(conn.close)
+            conn.request('GET', '/api/debug')
+            return json.loads(conn.getresponse().read())['meters']
+
+        _, lines = self.start([sys.executable, '-m', 'tmremote', '--demo', '--bind', '127.0.0.1', '--http-port', '0'],
+                              ROOT)
+        wait_for(lambda: self.url(lines), what='address printed')
+        wait_for(lambda: len(debug(lines)['levels_dbfs']) == 17, what='levels')
+        levels = debug(lines)['levels_dbfs']
+        self.assertTrue(-60 < levels['in1'] < 0 and levels['in16'] == -120.0, levels)
+        self.assertTrue(all(-60 < side < 0 for side in levels['main']), levels)
+
+        _, lines = self.start([sys.executable, '-m', 'tmremote', '--demo', '--no-meters', '--bind', '127.0.0.1',
+                               '--http-port', '0'], ROOT)
+        wait_for(lambda: self.url(lines), what='address printed')
+        wait_for(lambda: debug(lines)['answered_this_session']['1-8'] > 5, what='polls answered')
+        info = debug(lines)
+        self.assertEqual((info['shown'], info['levels_dbfs'], info['asked_this_session']['9-16']), (False, {}, 0))
 
     def test_ipad_mode_moves_to_a_free_port_and_other_modes_say_so(self):
         busy = socket.socket()

@@ -10,6 +10,7 @@ control up by name.
 It is only as good as the notes it was written from. It proves the bridge
 and the UI work together; it cannot prove they match a real mixer.
 """
+import math
 import socket
 import struct
 import threading
@@ -198,11 +199,21 @@ SETTINGS = '''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class DemoMixer:
-    """access: 'all', 'none' or 'aux1' (a monitor-mix-only device)."""
+    """access: 'all', 'none' or 'aux1' (a monitor-mix-only device).
+    lively: a band is playing, so the meters move.
+    meters: which inputs it reports levels for; a real TouchMix-16 does for
+    all sixteen."""
 
-    def __init__(self, name='Demo TouchMix', access='all', host='127.0.0.1', port=0):
+    def __init__(self, name='Demo TouchMix', access='all', host='127.0.0.1', port=0, lively=False,
+                 meters=range(1, 17)):
         self.name = name
         self.access = access
+        self.lively = lively
+        self.metered = frozenset(meters)
+        self.levels = {}                 # what the meters read: input number -> level, 'main' -> (left, right)
+        self.polls = []                  # the inputs each poll asked for
+        self._started = time.monotonic()
+        self._main = None                # where Main's fader and mute are, once looked up
         self.lock = threading.Lock()
         self.params = {}                 # index -> dict(top, section, name, type, value, text, curve)
         self.order = []                  # [(top, [(section, [index])])] in file order
@@ -393,6 +404,36 @@ class DemoMixer:
         path = ('/usr/share/ds2i/%s/' % folder).encode('ascii') + fname
         return out + P.frame(P.FILE, struct.pack('<IH', P.FILE_END, len(path)) + path + b'\0' * 6)
 
+    def level(self, source):
+        """What a meter reads, as a linear amplitude: an input's (by number)
+        before its fader and mute, or Main's ('main') after them."""
+        if source in self.levels:
+            return self.levels[source]
+        if not self.lively:
+            return (0.0, 0.0) if source == 'main' else 0.0
+        t = time.monotonic() - self._started
+        if source == 'main':
+            if self._main is None:
+                self._main = self.find('Main', 'Control', 'Fader'), self.find('Main', 'Control', 'Mute')
+            with self.lock:
+                fader, mute = (self.params[i]['value'] for i in self._main)
+            gain = 0.0 if mute >= 0.5 or fader <= -55 else 10 ** (fader / 20)
+            return tuple(gain * 10 ** ((-14 + 4 * math.sin(t * 2.3 + side) + 2 * math.sin(t * 7.1 + 2 * side)) / 20)
+                         for side in (0, 1))
+        if not 1 <= source <= len(INPUT_NAMES) or not INPUT_NAMES[source - 1]:
+            return 0.0                   # nothing is plugged in there
+        beat = math.sin(t * (1.7 + 0.31 * (source % 5)) + source) * math.sin(t * 5.3 + 2.2 * source)
+        return 10 ** ((-16 - 1.5 * (source % 4) + 9 * beat) / 20)
+
+    def _poll_reply(self, payload):
+        """Main L/R and a level for each entry of the request, as a real mixer answers."""
+        seq, inputs = P.parse_poll_request(payload)
+        self.polls.append(inputs)
+        if any(n is not None and n not in self.metered for n in inputs):
+            return None                  # asked for something this mixer does not answer
+        levels = list(self.level('main')) + [self.level(n) if n is not None else 0.0 for n in inputs]
+        return P.frame(P.POLL_RESP, struct.pack('<IH%df' % len(levels), seq, 4 * len(levels), *levels))
+
     def _serve(self, conn):
         splitter = P.Splitter()
         greeted = False
@@ -416,7 +457,9 @@ class DemoMixer:
                                      + self._file('%s.settings.dqx.dscomp' % client.upper(),
                                                   self.settings_xml(), 'user/settings'))
                     elif kind == P.POLL_REQ:
-                        conn.sendall(P.frame(P.POLL_RESP, payload[:8] + b'\0' * 32))
+                        reply = self._poll_reply(payload)
+                        if reply is not None:
+                            conn.sendall(reply)
                     elif kind == P.PARAM_SET and self.access != 'none':
                         # like the real mixer, a client without access is ignored without an error
                         for pid, _tag, value in P.parse_param_set(payload):

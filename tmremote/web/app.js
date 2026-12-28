@@ -12,6 +12,8 @@
   var S = {
     layout: null,       // from the bridge
     values: {},         // param id -> 0..1
+    metered: {},        // channel key -> number of meter bars, for the channels that have a meter
+    meters: {},         // channel key -> level in dBFS (Main: [left, right]); not there means silent
     status: null,       // mixer link state, from the bridge
     bridge: false,      // is the event stream to the bridge up
     mix: 'main',
@@ -20,6 +22,7 @@
   };
   var held = {};        // param id -> number of fingers on it
   var binds = {};       // param id -> [{g: group, fn: update}]
+  var meterBinds = {};  // channel key -> [{g: group, fn: update}]
 
   function $(id) { return document.getElementById(id); }
 
@@ -83,10 +86,69 @@
   }
 
   function unbind(group) {
-    Object.keys(binds).forEach(function (id) {
-      binds[id] = binds[id].filter(function (b) { return b.g !== group; });
-      if (!binds[id].length) delete binds[id];
+    [binds, meterBinds].forEach(function (all) {
+      Object.keys(all).forEach(function (id) {
+        all[id] = all[id].filter(function (b) { return b.g !== group; });
+        if (!all[id].length) delete all[id];
+      });
     });
+  }
+
+  // ------------------------------------------------------------ meters
+
+  /* Levels come from the bridge in dBFS: 0 is the most the mixer's converters
+   * can take, and silence is given as -120. The bar covers the top 60 dB. */
+  var METER_LO = -60, METER_HI = 0, METER_OVER = -0.5, METER_SILENT = -100;
+
+  function levelsOf(key) {
+    var v = S.meters[key];
+    return v == null ? [] : v instanceof Array ? v : [v];
+  }
+
+  function bindMeter(group, key, fn) {
+    (meterBinds[key] = meterBinds[key] || []).push({ g: group, fn: fn });
+    fn(levelsOf(key));
+  }
+
+  function setMeters(levels) {
+    S.meters = levels || {};
+    Object.keys(meterBinds).forEach(function (key) {
+      var now = levelsOf(key);
+      meterBinds[key].forEach(function (b) { b.fn(now); });
+    });
+  }
+
+  function levelText(db) {
+    return db == null || db <= METER_SILENT ? '-\u221e' : signed(db, 1);
+  }
+
+  /* The bars beside a fader: one, or two for left and right. */
+  function buildMeter(group, key) {
+    var meter = el('div', 'meter');
+    var bars = [];
+    for (var i = 0; i < (S.metered[key] || 1); i++) {
+      var bar = el('div', 'bar');
+      bar.appendChild(el('div', 'dark'));
+      meter.appendChild(bar);
+      bars.push(bar);
+    }
+    bindMeter(group, key, function (levels) {
+      bars.forEach(function (bar, n) {
+        var db = levels.length ? levels[Math.min(n, levels.length - 1)] : null;
+        bar.style.setProperty('--m', db == null ? 0 : clamp((db - METER_LO) / (METER_HI - METER_LO)).toFixed(3));
+        bar.classList.toggle('over', db != null && db >= METER_OVER);
+      });
+    });
+    return meter;
+  }
+
+  /* The same levels as numbers, for the strip of the channel that is open. */
+  function buildLevelText(group, key) {
+    var out = el('div', 'level');
+    bindMeter(group, key, function (levels) {
+      out.textContent = (levels.length ? levels.map(levelText).join(' / ') : levelText(null)) + ' dBFS';
+    });
+    return out;
   }
 
   function apply(id, v) {
@@ -211,7 +273,7 @@
 
   var TICKS = [10, 5, 0, -5, -10, -20, -30, -40];
 
-  function buildFader(group, id, onValue) {
+  function buildFader(group, id, onValue, meterKey) {
     var f = el('div', 'fader');
     TICKS.forEach(function (db) {
       var t = el('div', 'tick' + (db === 0 ? ' zero' : '') + (db === 5 || db === -5 || db === -30 ? ' minor' : ''));
@@ -220,6 +282,7 @@
       f.appendChild(t);
     });
     f.appendChild(el('div', 'rail'));
+    if (meterKey && S.metered[meterKey]) f.appendChild(buildMeter(group, meterKey));
     var cap = el('div', 'cap');
     f.appendChild(cap);
     bind(group, id, function (v) {
@@ -310,7 +373,8 @@
     if (ids.f != null) {
       var db = el('div', 'db');
       var fc = curveOf(ids.f);
-      strip.appendChild(buildFader(group, ids.f, function (v) { db.textContent = fmt(fc, v); }));
+      if (opts.level && S.metered[ch.key]) strip.appendChild(buildLevelText(group, ch.key));
+      strip.appendChild(buildFader(group, ids.f, function (v) { db.textContent = fmt(fc, v); }, ch.key));
       strip.appendChild(db);
     }
     return strip;
@@ -448,7 +512,7 @@
 
     var side = $('detailStrip');
     side.textContent = '';
-    side.appendChild(buildStrip('detail', ch, ch.strip, { noOpen: true }));
+    side.appendChild(buildStrip('detail', ch, ch.strip, { noOpen: true, level: true }));
 
     var pane = $('detailPane');
     pane.textContent = '';
@@ -694,11 +758,15 @@
 
   function onInit(d) {
     S.status = d.status;
+    S.metered = d.metered || {};
+    S.meters = d.meters || {};
     if (d.layout) {
       S.layout = d.layout;
       S.values = d.values || {};
       held = {};
       render();
+    } else {
+      setMeters(S.meters);              // the strips stay as they are, their meters do not
     }
     updateStatus();
   }
@@ -722,10 +790,12 @@
     es.onopen = seen;
     es.onerror = function () {
       if (S.bridge) { S.bridge = false; updateStatus(); }
+      setMeters({});                    // no news of the levels: better none than old ones
     };
     es.addEventListener('init', function (e) { seen(); onInit(JSON.parse(e.data)); });
     es.addEventListener('set', function (e) { seen(); onSet(JSON.parse(e.data)); });
     es.addEventListener('status', function (e) { seen(); S.status = JSON.parse(e.data); updateStatus(); });
+    es.addEventListener('meters', function (e) { seen(); setMeters(JSON.parse(e.data)); });
     es.addEventListener('ping', seen);
   }
 
@@ -735,6 +805,7 @@
   setInterval(function () {
     if (!es || es.readyState === 2 || Date.now() - lastEvent > 25000) {
       if (S.bridge) { S.bridge = false; updateStatus(); }
+      setMeters({});
       connect();
     }
   }, 4000);

@@ -53,7 +53,9 @@ After a moment the screen should turn into a mixer with faders:
 
 ![The main mix](screenshots/main-mix.png)
 
-Try it out. Nothing here reaches a real mixer.
+Try it out. Nothing here reaches a real mixer. The thin bars beside the
+faders are level meters; in this pretend mixer a pretend band is playing, so
+they move.
 
 * Drag a fader up and down. Swipe sideways over the faders to see more
   channels.
@@ -161,6 +163,16 @@ could set a level nobody intended.
    way. As on the mixer itself: mute the channel before switching phantom
    power, and do not switch it on for a ribbon microphone or for anything
    that is not meant to get 48 V.
+8. **Look at the meters** (version 0.1.8 or newer). Each of inputs 1 to 16
+   has a thin bar beside its fader. It shows the signal coming into that
+   input, whatever its fader and mute are doing. Main has two, left and
+   right. Tap a channel's name and the same level is there as a number,
+   above the fader. The meters are new and have not been compared with a
+   real mixer's own meters yet, so do the first run of this version with
+   the amplifiers off, and say what you see: whether each bar moves with
+   its input, and what the number says when the mixer's own meter reads 0.
+   If the meters cause any trouble, add `--no-meters` to the command and
+   the remote behaves as it did before they came.
 
 ## While mixing
 
@@ -227,6 +239,8 @@ Common cases:
 | "nothing answers at 192.168.1.1" | The iPad is not on the mixer's Wi-Fi. If the mixer has joined another network, use `--host` (step 4.2). |
 | "this device cannot connect to … at all" | Wi-Fi is off, or a-Shell was not allowed onto the local network (step 4.3). |
 | "Searching the ports of …" with a percentage | The mixer did not say where its control port is, so every port is tried. Let it run; it can take a few minutes. |
+| No meter bars on inputs 9 to 16, but on 1 to 8 | The mixer did not answer when asked for those levels, so the remote stopped asking until it is started again. Tap the mixer name: the Connection panel says so under `meters`. Send a screenshot of that, or the log. |
+| No meter bars at all | Older than 0.1.8 (download again, step 2), or started with `--no-meters`. |
 | "no TouchMix found at 192.168.1.1" | Something is at that address, but not the mixer: typically a home router. The mixer has joined that network and has another address; use `--host` as above. |
 | It keeps saying "Looking for the mixer" and "no TouchMix found" | The search went through every port without finding the mixer. Tap the mixer name, then **Reload from mixer** to search again, and send the log. |
 | "View only" does not go away | The name has to be allowed on the mixer itself (step 4.5), then **Check again**. |
