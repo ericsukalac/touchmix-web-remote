@@ -212,11 +212,22 @@ class ProtocolTest(unittest.TestCase):
         seq, levels = P.parse_poll_reply(payload)
         self.assertEqual(levels[3], level)
         self.assertAlmostEqual(level, 0.2518, places=4)
-        self.assertEqual(P.level_db(level), -12.0)
+        self.assertEqual(P.meter_level(level), 0.252)
 
-    def test_levels_in_db(self):
-        self.assertEqual([P.level_db(v) for v in (1.0, 0.5, 0.1, 2.0, 1e-5)], [0.0, -6.0, -20.0, 6.0, -100.0])
-        self.assertEqual([P.level_db(v) for v in (0.0, -0.0, 1e-9, -1.0, float('nan'))], [-120.0] * 5)
+    def test_levels_as_the_page_gets_them(self):
+        # places on the mixer's meter, to a thousandth; nothing below none
+        self.assertEqual([P.meter_level(v) for v in (1.0, 0.7762, 0.0104, 2.0, 1e-5)], [1.0, 0.776, 0.01, 2.0, 0.0])
+        self.assertEqual([P.meter_level(v) for v in (0.0, -0.0, -1.0, float('nan'))], [0.0] * 4)
+
+    def test_the_mixer_s_meter_as_a_real_one_was_read(self):
+        # What the page showed (0.1.8, as 20 * log10 of the level) against a TouchMix-16's own
+        # meter: its first segment lit, lit to its 0 mark, to its last yellow segment, clipping.
+        # The meter lights the nearest whole number of its segments.
+        def lit(shown):
+            return int(10 ** (shown / 20) * P.METER_SEGMENTS + 0.5)
+        self.assertEqual([lit(shown) for shown in (-40.0, -39.6, -2.2, -0.2, 0.0)],
+                         [0, 1, P.METER_ZERO, P.METER_SEGMENTS - 1, P.METER_SEGMENTS])
+        self.assertEqual((P.METER_SEGMENTS, P.METER_ZERO), (48, 37))
 
     def test_splitter_handles_any_segmentation(self):
         stream = P.hello('a', 'b') + P.param_set([(1, 0.5), (2, 1.0)]) + P.poll(1)
@@ -735,7 +746,7 @@ class SubscriberTest(unittest.TestCase):
 
 class MeterTest(unittest.TestCase):
 
-    SILENT = -120.0
+    SILENT = 0.0
 
     def start(self, demo=None, **options):
         self.demo = demo or DemoMixer()
@@ -748,21 +759,22 @@ class MeterTest(unittest.TestCase):
     def asked_for(self, bank):
         return sum(1 for inputs in list(self.demo.polls) if inputs == list(P.METER_BANKS[bank]))
 
-    def test_levels_reach_the_page_in_dbfs(self):
+    def test_levels_reach_the_page_as_places_on_the_mixer_s_meter(self):
         demo = DemoMixer()
-        demo.levels.update({'main': (1.0, 0.5), 3: 0.1, 12: 0.001})
+        demo.levels.update({'main': (1.0, 0.7762), 3: 0.97724, 12: 0.0104})
         self.start(demo)
         wait_for(lambda: len(self.link.levels) == 17, what='levels of Main and sixteen inputs')
-        expected = dict({'in%d' % n: self.SILENT for n in range(1, 17)}, main=[0.0, -6.0], in3=-20.0, in12=-60.0)
+        expected = dict({'in%d' % n: self.SILENT for n in range(1, 17)}, main=[1.0, 0.776], in3=0.977, in12=0.01)
         self.assertEqual(self.link.levels, expected)
 
         sub, first = self.link.subscribe()
         snapshot = json.loads(first[1])
         self.assertEqual(snapshot['meters'], expected)
         self.assertEqual(snapshot['metered'], dict({'in%d' % n: 1 for n in range(1, 17)}, main=2))
+        self.assertEqual(snapshot['meter'], {'segments': 48, 'zero': 37})
         demo.levels[5] = 0.5
         event, data = sub.get(timeout=3)
-        self.assertEqual((event, json.loads(data)), ('meters', dict(expected, in5=-6.0)))
+        self.assertEqual((event, json.loads(data)), ('meters', dict(expected, in5=0.5)))
         with self.assertRaises(queue.Empty):
             sub.get(timeout=0.5)            # nothing changes, so nothing is sent
 
@@ -800,7 +812,7 @@ class MeterTest(unittest.TestCase):
         time.sleep(0.5)
         self.assertEqual(self.asked_for(1), link_module.METER_GIVE_UP)
         self.assertTrue(online(self.link))
-        wait_for(lambda: self.link.levels.get('in2') == -6.0, what='inputs 1 to 8 still metered')
+        wait_for(lambda: self.link.levels.get('in2') == 0.5, what='inputs 1 to 8 still metered')
         self.assertNotIn('in9', self.link.levels)
         sub, first = self.link.subscribe()
         self.assertEqual(sorted(json.loads(first[1])['metered']), sorted(['main'] + ['in%d' % n for n in range(1, 9)]))
@@ -869,7 +881,7 @@ class MeterTest(unittest.TestCase):
         demo = DemoMixer()
         demo.levels.update({'main': (0.5, 0.5), 4: 0.25})
         self.start(demo)
-        wait_for(lambda: self.link.levels.get('in4') == -12.0, what='level')
+        wait_for(lambda: self.link.levels.get('in4') == 0.25, what='level')
         sub, _ = self.link.subscribe()
         demo.close()
         wait_for(lambda: self.link.status['state'] == 'searching', what='link noticing the mixer is gone')
@@ -897,11 +909,17 @@ class MeterTest(unittest.TestCase):
         self.start(demo)
         wait_for(lambda: len(self.link._peaks) == 3, what='levels')
         demo.levels[2] = 0.01
-        wait_for(lambda: self.link.levels.get('in2') == -40.0, what='lower level')
+        wait_for(lambda: self.link.levels.get('in2') == 0.01, what='lower level')
         with self.assertLogs('tmremote', 'DEBUG') as logs:
             self.link._tell_levels()
-        self.assertEqual(logs.output, ['DEBUG:tmremote:levels in dBFS, the highest since the last such line: '
-                                       'main -6.0/-12.0, in2 -20.0, in10 0.0'])
+        self.assertEqual(logs.output, ["DEBUG:tmremote:levels on the mixer's meter (0 nothing lit, 0.771 its 0 mark, "
+                                       '1 clipping), the highest since the last such line: '
+                                       'main 0.500/0.250, in2 0.100, in10 1.000'])
+        wait_for(lambda: len(self.link._peaks) == 2, what='levels again')
+        with self.assertLogs('tmremote', 'DEBUG') as logs:
+            self.link._tell_levels()
+        # input 2 is below the meter's first segment now, which is no signal
+        self.assertTrue(logs.output[0].endswith('line: main 0.500/0.250, in10 1.000'), logs.output)
 
     def test_the_simulated_band_plays_only_when_asked_to(self):
         quiet, lively = DemoMixer(), DemoMixer(lively=True)
@@ -917,6 +935,9 @@ class MeterTest(unittest.TestCase):
         seq, levels = P.parse_poll_reply(reply[6:])
         self.assertEqual((seq, len(levels), levels[:2], levels[-1]), (4, 10, [0.0, 0.0], 0.0))
         self.assertTrue(all(math.isfinite(v) and 0 <= v < 1 for v in levels))
+        # the simulator's own scale: 2 dB to a segment, the 0 mark where the real meter has it
+        self.assertEqual([DemoMixer._meter(db) for db in (0, 2, 22, 40, -74, -200)],
+                         [37 / 48, 38 / 48, 1.0, 1.0, 0.0, 0.0])
 
 
 class HeardTest(unittest.TestCase):
@@ -1131,7 +1152,9 @@ class ServerTest(unittest.TestCase):
         self.assertNotIn(b'secret', body)
         self.assertGreater(info['poll_replies'], 0)
         self.assertRegex(info['meters']['last_reply'], r'^46 bytes: [0-9a-f]{8} 2800( [0-9a-f]{8}){10}$')
-        self.assertEqual(info['meters']['levels_dbfs']['main'], [-120.0, -120.0])
+        self.assertEqual(info['meters']['levels']['main'], [0.0, 0.0])
+        self.assertEqual(info['meters']['levels_are'],
+                         "places on the mixer's meter: 0 nothing lit, 0.771 its 0 mark, 1 clipping")
 
     def test_levels_come_down_the_event_stream(self):
         _, next_event = self.events()
@@ -1139,12 +1162,12 @@ class ServerTest(unittest.TestCase):
 
         def silence():
             self.demo.levels.clear()
-            wait_for(lambda: self.link.levels.get('in2') == -120.0, what='silence again')
+            wait_for(lambda: self.link.levels.get('in2') == 0.0, what='silence again')
         self.addCleanup(silence)
         self.demo.levels[2] = 0.5
         event, data = next_event()
         self.assertEqual(event, 'meters')
-        self.assertEqual((data['in2'], data['in1'], data['main']), (-6.0, -120.0, [-120.0, -120.0]))
+        self.assertEqual((data['in2'], data['in1'], data['main']), (0.5, 0.0, [0.0, 0.0]))
 
 
 class FindWithoutMdnsTest(unittest.TestCase):
@@ -1995,17 +2018,17 @@ class PackagingTest(unittest.TestCase):
         _, lines = self.start([sys.executable, '-m', 'tmremote', '--demo', '--bind', '127.0.0.1', '--http-port', '0'],
                               ROOT)
         wait_for(lambda: self.url(lines), what='address printed')
-        wait_for(lambda: len(debug(lines)['levels_dbfs']) == 17, what='levels')
-        levels = debug(lines)['levels_dbfs']
-        self.assertTrue(-60 < levels['in1'] < 0 and levels['in16'] == -120.0, levels)
-        self.assertTrue(all(-60 < side < 0 for side in levels['main']), levels)
+        wait_for(lambda: len(debug(lines)['levels']) == 17, what='levels')
+        levels = debug(lines)['levels']
+        self.assertTrue(0 < levels['in1'] < 1 and levels['in16'] == 0.0, levels)
+        self.assertTrue(all(0 < side < 1 for side in levels['main']), levels)
 
         _, lines = self.start([sys.executable, '-m', 'tmremote', '--demo', '--no-meters', '--bind', '127.0.0.1',
                                '--http-port', '0'], ROOT)
         wait_for(lambda: self.url(lines), what='address printed')
         wait_for(lambda: debug(lines)['answered_this_session']['1-8'] > 5, what='polls answered')
         info = debug(lines)
-        self.assertEqual((info['shown'], info['levels_dbfs'], info['asked_this_session']['9-16']), (False, {}, 0))
+        self.assertEqual((info['shown'], info['levels'], info['asked_this_session']['9-16']), (False, {}, 0))
 
     def test_ipad_mode_moves_to_a_free_port_and_other_modes_say_so(self):
         busy = socket.socket()

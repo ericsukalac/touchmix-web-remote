@@ -11,7 +11,6 @@ the same 6-byte header:
 
     u16 type, u16 subtype, u16 length (header included)
 """
-import math
 import struct
 
 HELLO = (1, 3)        # both ways: identity exchange, the mixer speaks first
@@ -50,6 +49,16 @@ METER_ENTRIES = 8             # entries in one request, as in the official app's
 METER_INPUTS = 16             # the highest input that may be asked for
 METER_BANKS = (tuple(range(1, 9)), tuple(range(9, 17)))
 METER_FIXED = 2               # every reply starts with Main L and Main R
+
+# A level is where that signal stands on the mixer's own meter: 0.0 with nothing
+# lit, 1.0 with all of it. It is not an amplitude, which is what 0.1.8 took it
+# for. QSC's meter has 48 segments and lights the nearest whole number of them:
+# 37 green ones that end at its 0 mark, ten yellow ones, and a last one that
+# means clipping and turns the whole meter red. Counted in a picture of QSC's
+# app; a real TouchMix-16 read 0.010 with the first segment lit, 0.776 at the 0
+# mark, 0.977 at the last yellow one and 1.0 when clipping, which fits.
+METER_SEGMENTS = 48
+METER_ZERO = 37               # segments up to the meter's 0 mark
 
 
 def meter_request(inputs):
@@ -162,8 +171,8 @@ def parse_poll_reply(payload):
 
         u32 seq, u16 n_bytes, f32 level[n_bytes / 4]
 
-    A level is a linear amplitude: 1.0 is full scale (0 dBFS), 0.0 silence.
-    Bytes that do not make up a whole level are left out."""
+    A level is a place on the mixer's meter, from 0.0 to 1.0: see
+    METER_SEGMENTS. Bytes that do not make up a whole level are left out."""
     if len(payload) < 6:
         raise ProtocolError('short poll reply')
     seq, size = struct.unpack_from('<IH', payload)
@@ -171,11 +180,9 @@ def parse_poll_reply(payload):
     return seq, list(struct.unpack_from('<%df' % n, payload, 6))
 
 
-def level_db(level, floor=-120.0):
-    """A level in dBFS, to a tenth of a dB; `floor` for silence and below."""
-    if not level > 0:
-        return floor
-    return max(floor, round(20 * math.log10(level), 1))
+def meter_level(level):
+    """A level as the page gets it: to a thousandth of the meter, 0.0 for none."""
+    return round(level, 3) if level > 0 else 0.0
 
 
 def parse_file_chunk(payload):

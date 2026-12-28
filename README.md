@@ -12,12 +12,14 @@ in a web browser, for when the official iPad app no longer runs on your iPad.
 > held against everything the page assumes, and nothing in it disagrees.
 > Checked against the mixer so far: the faders, the pan sliders, the
 > 2-track record strip, the low-cut and high-cut switches, the phantom
-> power switch, and the strip lights for phantom power, gate, compressor,
-> limiter, anti-feedback and playback. That is one mixer: mutes, sends, EQ,
+> power switch, the strip lights for phantom power, gate, compressor,
+> limiter, anti-feedback and playback, and the level meters of inputs 1–16
+> and Main, which follow the signal. That is one mixer: mutes, sends, EQ,
 > dynamics and the rest are still to be compared with the mixer's own
-> screen. The level meters are new in 0.1.8 and have not been seen with a
-> real mixer yet. Until all of that has been, treat a first run as a test,
-> with the amplifiers off. Reports of what happens are very welcome.
+> screen. The meter bars were redrawn in 0.1.9 from what that mixer showed,
+> to light like the mixer's own, and have not been held against it since.
+> Until all of that has been, treat a first run as a test, with the
+> amplifiers off. Reports of what happens are very welcome.
 > Details: [What is not known yet](#what-is-not-known-yet).
 
 **Credit where it is due:** the mixer's control protocol was reverse-engineered
@@ -114,15 +116,21 @@ It also fits a phone held sideways:
   on"), and the question goes away after four seconds. New in 0.1.6, and
   it works on the one real mixer it has been tried on. Before the first use
   see [First run with the real mixer](#first-run-with-the-real-mixer).
-* **Level meters** (new in 0.1.8, not yet seen with a real mixer): a bar
-  beside the fader of inputs 1–16, and two for Main left and right. An
-  input's meter shows the signal coming in, before its fader and mute, so it
-  is the same in the main mix and in every aux mix; Main's is after its
-  fader and mute. The channel's settings page has the same level as a
-  number. The scale is dBFS: 0 is the most the mixer can take, the bar
-  covers the 60 dB below that, yellow starts 18 dB down and red 6 dB down.
-  How that sits against the marks on the mixer's own meters is one of the
-  [open points](#what-is-not-known-yet). `--no-meters` leaves them out.
+* **Level meters:** a bar beside the fader of inputs 1–16, and two for Main
+  left and right. An input's meter shows the signal coming in, before its
+  fader and mute, so it is the same in the main mix and in every aux mix;
+  Main's is after its fader and mute. The bars are made like the mixer's own
+  meter and light as it does: 48 segments, green up to the meter's 0 mark
+  (the white line), yellow above it, and the whole bar red when the top
+  segment lights, which is clipping. The red stays for three seconds; on
+  the mixer it stays until Clear Clip. The channel's settings page has the
+  level as a number: how far up the meter it is, in percent, which is what
+  the mixer sends (the 0 mark is at 77 %). On a real mixer the meters
+  follow the signal on all sixteen inputs and on Main; the bars as 0.1.9
+  draws them come from that mixer's readings and are still to be held
+  against its screen. What a height on the meter is in decibels is one of
+  the [open points](#what-is-not-known-yet). `--no-meters` leaves the
+  meters out.
 * **Stays in step with the mixer:** changes made on the mixer's own screen or
   by another device show up within a moment. Several browsers can be open at
   once.
@@ -139,12 +147,10 @@ transport and arming, renaming channels. See [What is not known yet](#what-is-no
 Do this with the amplifiers off or the outputs unplugged the first time. A
 wrong assumption about the mixer could set a level you did not intend.
 
-The same goes for the first run of 0.1.8 on a mixer that an earlier version
-already worked with. For the meters of inputs 9–16 it asks the mixer a
-question the earlier versions did not ask. The question changes nothing on
-the mixer, and a TouchMix-16 on the same firmware has answered it for
-another project, but this program has not put it to a real mixer yet. If
-the mixer does not answer it, the bridge stops asking and says so in the
+For the meters of inputs 9–16 the bridge asks the mixer a question that
+versions before 0.1.8 did not ask. It changes nothing on the mixer, and a
+real TouchMix-16 answers it, for this program and for Touchmix-Revive. If a
+mixer does not answer it, the bridge stops asking and says so in the
 Connection panel; `--no-meters` never asks.
 
 1. **Put the device that runs the bridge and the mixer on the same network.**
@@ -279,8 +285,8 @@ python3 -m tmremote [--host IP[:PORT]] [--http-port N] [--bind ADDR] [--name NAM
 | `-v` | More logging |
 
 `http://<bridge>:8080/api/debug` shows the link's counters and, under
-`meters`, the levels as the bridge reads them (`levels_dbfs`), whether inputs
-9–16 are asked for, how many of the mixer's replies could not be read, and
+`meters`, the levels as the mixer sends them (`levels`: places on its meter,
+from 0 to 1), whether inputs 9–16 are asked for, how many of the mixer's replies could not be read, and
 the last reply byte for byte. The same text is in the page's Connection
 panel. It is what to send when a meter looks wrong.
 
@@ -398,10 +404,26 @@ Known so far:
   of one input's level, in the right position for that input. Version 0.1.8
   reads the reply this way and shows meters. Inputs 9–16 showed nothing
   because the request only ever named inputs 1–8; 0.1.8 asks for both
-  halves in turn. Not explained yet: with the signal on input 5 at full
-  level, the panel showed a reply with no numbers at all, repeatably.
-  0.1.8 keeps the size of every reply and the last one it could not read,
-  so that the next look will tell.
+  halves in turn. With the signal on input 5 at full level, the panel
+  showed a reply with no numbers at all, repeatably. Under 0.1.8 the same
+  test showed nothing odd; why 0.1.7 saw it is not known. Since 0.1.8 the
+  bridge keeps the size of every reply and the last one it could not read.
+* **A level is a place on the mixer's meter, not an amplitude** (0.1.8 on
+  the iPad with the real mixer, a steady signal raised step by step). The
+  meters followed the signal on all sixteen inputs and on Main left and
+  right. But 0.1.8 took the levels for amplitudes and showed them in dBFS,
+  and against the mixer's own meter that made no sense: the page read -40
+  when the meter lit its first segment, -2.2 at the meter's 0 mark, -0.2 at
+  its last yellow segment and 0 when it showed clipping. Taken as they
+  come, those levels are 0.010, 0.776, 0.977 and 1.0: how far up the meter
+  the signal stands. A picture of QSC's app at the third of them shows a
+  meter of 48 segments with 47 lit: 37 green ones up to the 0 mark, then
+  yellow ones. Lighting the nearest whole number of 48 segments gives 37,
+  47 and 48 for the last three readings, and the first is at the step from
+  none to one. Since 0.1.9 the page draws its bars that way and gives the
+  number as percent of the meter. What a height is in decibels is not
+  known. QSC's manual has a well set input moving around the 0 mark, with
+  clipping well above it, so 0.776 is not 2.2 dB below the top.
 * **`--dump-config` left one device name in the file:** the name of the
   device that last used the mixer's analyser, which sits outside the blocks
   that were blanked. The passwords, network names and serial number were all
@@ -436,9 +458,10 @@ Open points, roughly in order of how much they matter:
 | "Filter on" was checked on the real mixer without a note of which channels. It is the same parameter by name on inputs, outputs, FX returns and 2-track playback, so one of each kind would settle it | On an aux output, an FX return and 2-Trk PB: tap a channel's name, then **EQ**, switch "Filter on" in the "Low cut" card and watch the Low Cut button on the mixer's EQ screen, and the other way round |
 | FX returns: the settings file stores Width 0 for all four, where the stereo inputs store 100 | See what the mixer shows for an FX return, and what the page's Width slider does there |
 | Does the mixer echo a change back to the device that sent it, and pass it on to other devices unchanged? | Watch the Connection panel while moving things |
-| Meters (0.1.8): do the bars follow the signal on inputs 1–8, on inputs 9–16 and on Main? | Put a signal into one input at a time and watch its bar, and Main's with the main fader up. The Connection panel says under `meters` whether inputs 9–16 are asked for and whether any reply could not be read |
-| Meters: where do the marks of the mixer's own meters sit on this scale? The bridge reads levels in dBFS (0 is full scale); what the mixer's meter calls 0 may be well below that | Raise a steady signal until the mixer's own meter for that input reads 0, open that channel on the page and note the number above its fader. The same at one or two other marks |
-| Meters: the reply with nothing in it, seen with input 5 at full level under 0.1.7 | Do the same again with 0.1.8 and send the `meters` part of the Connection panel, or `tmremote.log` |
+| Meters (0.1.9): does a bar light the same segments as the mixer's own meter? | With a steady signal, hold a bar against the mixer's meter for that channel: when the first segment lights, at the 0 mark, at the last yellow segment and when it clips |
+| Meters: what is a height on the mixer's meter in decibels? The mixer sends a place on its meter, and the only mark on that meter is 0 | Play a steady tone and set things so that the mixer's Main meter stands at its 0 mark with the main fader at 0 dB. Then set the main fader to -5, -10, -20 and -40 on the mixer and note Main's number on the page each time (tap Main's name: it is above the fader, in percent) |
+| Meters: the mixer keeps a clipped meter red until Clear Clip, the page for three seconds. Does the mixer report that state? | With the remote running, make an input clip, then press Clear Clip on the mixer, and send `tmremote.log`: it has every parameter the mixer reported |
+| Meters: the reply with nothing in it, seen with input 5 at full level under 0.1.7 and not under 0.1.8 | If a meter ever stops or looks wrong: the `meters` part of the Connection panel, or `tmremote.log` |
 | Meters for the aux outputs, stereo inputs, playback and FX returns | Not known how the mixer is asked for them. The official app sends one more request that nobody has decoded; a capture of the app with its meter screens open would help |
 | Things the page only shows or leaves out (the playback source, compressor mode, EQ band type, record arm) | Since 0.1.5 the log records what the mixer reports for every parameter, used by the page or not, as it came. So: do the thing on the mixer's own screen or in QSC's app with the remote running, and send `tmremote.log`. Phantom power went this way: first the light was seen to follow, then the switch was added, and the switch works |
 | Scene recall, FX settings, transport | The same way for a start: do each on the mixer and see what the log heard. Otherwise a capture of the official app doing each |

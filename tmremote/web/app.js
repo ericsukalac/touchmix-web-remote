@@ -13,7 +13,8 @@
     layout: null,       // from the bridge
     values: {},         // param id -> 0..1
     metered: {},        // channel key -> number of meter bars, for the channels that have a meter
-    meters: {},         // channel key -> level in dBFS (Main: [left, right]); not there means silent
+    meters: {},         // channel key -> level, 0 to 1 on the mixer's meter (Main: [left, right]); not there: none
+    meter: { segments: 48, zero: 37 },   // the mixer's meter: its segments, and how many end at its 0 mark
     status: null,       // mixer link state, from the bridge
     bridge: false,      // is the event stream to the bridge up
     mix: 'main',
@@ -96,9 +97,12 @@
 
   // ------------------------------------------------------------ meters
 
-  /* Levels come from the bridge in dBFS: 0 is the most the mixer's converters
-   * can take, and silence is given as -120. The bar covers the top 60 dB. */
-  var METER_LO = -60, METER_HI = 0, METER_OVER = -0.5, METER_SILENT = -100;
+  /* A level is where that signal stands on the mixer's own meter: 0 with
+   * nothing lit, 1 with all of it. QSC's meter is made of segments and lights
+   * the nearest whole number of them: green ones up to its 0 mark, yellow ones
+   * above, and a last one that means clipping and turns the whole meter red.
+   * The bars here do the same, so that a bar and the mixer's meter agree. */
+  var CLIP_HOLD = 3000;   // ms a bar stays red after clipping; the mixer's stays red until Clear Clip
 
   function levelsOf(key) {
     var v = S.meters[key];
@@ -118,13 +122,33 @@
     });
   }
 
-  function levelText(db) {
-    return db == null || db <= METER_SILENT ? '-\u221e' : signed(db, 1);
+  /* How many segments the mixer's meter lights at this level. */
+  function segmentsLit(level) {
+    var n = S.meter.segments;
+    return level > 0 ? Math.max(0, Math.min(n, Math.round(level * n))) : 0;
+  }
+
+  function showBar(bar, level) {
+    var n = S.meter.segments, lit = segmentsLit(level), now = Date.now();
+    if (lit >= n || bar.lit >= n) bar.clipped = now;      // clipping now, or until now
+    bar.lit = lit;
+    bar.style.setProperty('--m', (lit / n).toFixed(4));
+    var red = bar.clipped != null && now - bar.clipped < CLIP_HOLD;
+    bar.classList.toggle('clip', red);
+    if (red && !bar.clipTimer) {
+      // Looked at again when the hold is over: a level that stays where it is sends no news.
+      bar.clipTimer = setTimeout(function () {
+        bar.clipTimer = null;
+        if (document.body.contains(bar)) showBar(bar, bar.lit / n);
+      }, bar.clipped + CLIP_HOLD - now + 20);
+    }
   }
 
   /* The bars beside a fader: one, or two for left and right. */
   function buildMeter(group, key) {
     var meter = el('div', 'meter');
+    meter.style.setProperty('--n', S.meter.segments);
+    meter.style.setProperty('--z', (100 * S.meter.zero / S.meter.segments).toFixed(3) + '%');
     var bars = [];
     for (var i = 0; i < (S.metered[key] || 1); i++) {
       var bar = el('div', 'bar');
@@ -132,21 +156,23 @@
       meter.appendChild(bar);
       bars.push(bar);
     }
+    meter.appendChild(el('div', 'zero'));
     bindMeter(group, key, function (levels) {
       bars.forEach(function (bar, n) {
-        var db = levels.length ? levels[Math.min(n, levels.length - 1)] : null;
-        bar.style.setProperty('--m', db == null ? 0 : clamp((db - METER_LO) / (METER_HI - METER_LO)).toFixed(3));
-        bar.classList.toggle('over', db != null && db >= METER_OVER);
+        showBar(bar, levels.length ? levels[Math.min(n, levels.length - 1)] : 0);
       });
     });
     return meter;
   }
 
-  /* The same levels as numbers, for the strip of the channel that is open. */
+  /* The same levels as numbers, for the strip of the channel that is open:
+   * percent of the meter's height, which is what the mixer sends. */
   function buildLevelText(group, key) {
     var out = el('div', 'level');
     bindMeter(group, key, function (levels) {
-      out.textContent = (levels.length ? levels.map(levelText).join(' / ') : levelText(null)) + ' dBFS';
+      out.textContent = (levels.length ? levels : [0]).map(function (v) {
+        return (100 * Math.max(0, Math.min(1, v))).toFixed(1);
+      }).join(' / ') + ' %';
     });
     return out;
   }
@@ -759,6 +785,7 @@
   function onInit(d) {
     S.status = d.status;
     S.metered = d.metered || {};
+    if (d.meter && d.meter.segments > 0) S.meter = d.meter;
     S.meters = d.meters || {};
     if (d.layout) {
       S.layout = d.layout;

@@ -300,8 +300,11 @@ body.mix-aux #strips .fader .cap, body.mix-fx #strips .fader .cap {
 }
 .fader.drag .cap { box-shadow: 0 0 0 3px rgba(255,255,255,.35), 0 3px 8px rgba(0,0,0,.6); }
 
-/* The level meter at the right of a fader. Each bar is the whole scale in
-   colour; .dark covers the part above the level. */
+/* The level meter at the right of a fader, made like the mixer's own: --n
+   segments, green up to the 0 mark at --z, yellow above it. Each bar is the
+   whole meter in colour; .dark covers the segments that are not lit, and
+   .bar::after draws the gaps between segments. A bar that clips is red all
+   the way, as on the mixer. */
 .fader .meter {
   position: absolute;
   top: calc(var(--cap-h) / 2);
@@ -313,21 +316,37 @@ body.mix-aux #strips .fader .cap, body.mix-fx #strips .fader .cap {
 }
 .meter .bar {
   position: relative;
-  width: 4px;
+  width: 5px;
   overflow: hidden;
-  border-radius: 2px;
-  background: linear-gradient(to top, var(--on) 0, var(--on) 70%, #e8c12f 70%, #e8c12f 90%, var(--mute) 90%);
+  border-radius: 1px;
+  background: linear-gradient(to top, var(--on) 0, var(--on) var(--z, 77%), #e8c12f var(--z, 77%));
   box-shadow: 0 0 0 1px var(--line);
 }
+.meter .bar.clip { background: var(--mute); box-shadow: 0 0 0 1px var(--mute); }
 .meter .bar .dark {
   position: absolute;
   inset: 0;
   background: #07090b;
   transform-origin: 50% 0;
   transform: scaleY(calc(1 - var(--m, 0)));
-  transition: transform .12s linear;
+  transition: transform .08s linear;
 }
-.meter .bar.over { box-shadow: 0 0 0 1px var(--mute); }
+.meter .bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, #07090b 20%, transparent 20%) 0 0 / 100% calc(100% / var(--n, 48));
+}
+/* The meter's 0 mark, where green ends. */
+.meter .zero {
+  position: absolute;
+  left: -3px;
+  right: -1px;
+  bottom: var(--z, 77%);
+  height: 1px;
+  background: var(--text);
+  opacity: .85;
+}
 .strip .level {
   flex: none;
   height: 16px;

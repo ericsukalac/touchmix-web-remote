@@ -404,9 +404,16 @@ class DemoMixer:
         path = ('/usr/share/ds2i/%s/' % folder).encode('ascii') + fname
         return out + P.frame(P.FILE, struct.pack('<IH', P.FILE_END, len(path)) + path + b'\0' * 6)
 
+    @staticmethod
+    def _meter(db):
+        """Where a signal `db` decibels from the meter's 0 mark stands on the
+        meter. The simulator's own scale, 2 dB to a segment: what a real
+        mixer's meter makes of decibels is not known."""
+        return min(1.0, max(0.0, (P.METER_ZERO + db / 2) / P.METER_SEGMENTS))
+
     def level(self, source):
-        """What a meter reads, as a linear amplitude: an input's (by number)
-        before its fader and mute, or Main's ('main') after them."""
+        """What a meter reads, as a place on the meter from 0 to 1: an input's
+        (by number) before its fader and mute, or Main's ('main') after them."""
         if source in self.levels:
             return self.levels[source]
         if not self.lively:
@@ -417,13 +424,14 @@ class DemoMixer:
                 self._main = self.find('Main', 'Control', 'Fader'), self.find('Main', 'Control', 'Mute')
             with self.lock:
                 fader, mute = (self.params[i]['value'] for i in self._main)
-            gain = 0.0 if mute >= 0.5 or fader <= -55 else 10 ** (fader / 20)
-            return tuple(gain * 10 ** ((-14 + 4 * math.sin(t * 2.3 + side) + 2 * math.sin(t * 7.1 + 2 * side)) / 20)
+            if mute >= 0.5 or fader <= -55:
+                return 0.0, 0.0
+            return tuple(self._meter(fader - 5 + 4 * math.sin(t * 2.3 + side) + 2 * math.sin(t * 7.1 + 2 * side))
                          for side in (0, 1))
         if not 1 <= source <= len(INPUT_NAMES) or not INPUT_NAMES[source - 1]:
             return 0.0                   # nothing is plugged in there
         beat = math.sin(t * (1.7 + 0.31 * (source % 5)) + source) * math.sin(t * 5.3 + 2.2 * source)
-        return 10 ** ((-16 - 1.5 * (source % 4) + 9 * beat) / 20)
+        return self._meter(-9 - 1.5 * (source % 4) + 13 * beat)
 
     def _poll_reply(self, payload):
         """Main L/R and a level for each entry of the request, as a real mixer answers."""

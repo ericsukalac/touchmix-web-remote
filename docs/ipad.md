@@ -163,16 +163,18 @@ could set a level nobody intended.
    way. As on the mixer itself: mute the channel before switching phantom
    power, and do not switch it on for a ribbon microphone or for anything
    that is not meant to get 48 V.
-8. **Look at the meters** (version 0.1.8 or newer). Each of inputs 1 to 16
+8. **Look at the meters** (version 0.1.9 or newer). Each of inputs 1 to 16
    has a thin bar beside its fader. It shows the signal coming into that
    input, whatever its fader and mute are doing. Main has two, left and
-   right. Tap a channel's name and the same level is there as a number,
-   above the fader. The meters are new and have not been compared with a
-   real mixer's own meters yet, so do the first run of this version with
-   the amplifiers off, and say what you see: whether each bar moves with
-   its input, and what the number says when the mixer's own meter reads 0.
-   If the meters cause any trouble, add `--no-meters` to the command and
-   the remote behaves as it did before they came.
+   right. A bar is made like the mixer's own meter: green up to the white
+   line, which is the meter's 0 mark, yellow above it, and red all the way
+   when the channel clips. The red stays for three seconds; the mixer's
+   stays until Clear Clip. Tap a channel's name and the level is there as a
+   number above the fader: how far up the meter it is, in percent, with the
+   0 mark at 77. Say what you see: whether a bar lights the same segments
+   as the mixer's own meter for that channel. If the meters cause any
+   trouble, add `--no-meters` to the command and the remote behaves as it
+   did before they came.
 
 ## While mixing
 

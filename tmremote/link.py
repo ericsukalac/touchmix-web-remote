@@ -37,9 +37,9 @@ CHANGES_SHOWN = 8          # controls named in one such line
 HEARD_VALUES = 6           # values of one unused parameter given in one line
 HEARD_LINES = 30           # lines one unused parameter is named in per session; after that it is left out
 
-METER_MAX = 100.0          # a level above this (+40 dBFS) is no level: the reply was not read right
+METER_MAX = 100.0          # a level is 0 to 1; one far above that is no level: the reply was not read right
 METER_GIVE_UP = 20         # requests for inputs 9 to 16 without one usable answer, before they stop
-METER_SIGNAL = -60.0       # dBFS, the bottom of the page's meter; below this the log does not count it as signal
+METER_SIGNAL = 0.5 / P.METER_SEGMENTS    # the mixer's meter lights its first segment here; less is no signal for the log
 METER_LOG_EVERY = 30.0     # while there is signal, the log notes the highest levels this often
 POLLS_KEPT = 64            # polls whose answer is still waited for
 ODD_LOGGED = 5             # poll replies that could not be read, given in the log per session
@@ -132,7 +132,7 @@ class MixerLink:
                       'poll_sizes': collections.Counter(), 'poll_odd': 0, 'poll_odd_reply': None}
 
         self.meters = bool(meters)
-        self.levels = {}             # channel key -> dBFS; 'main' -> [left, right]. Not there: silent
+        self.levels = {}             # channel key -> level, 0 to 1 on the mixer's meter; 'main' -> [left, right]
         self._inputs = frozenset()   # the numbers of the mixer's inputs, from its settings
         self._more_off = None        # why inputs 9 to 16 are no longer asked for, once they are not
         self._polls = {}             # sequence number -> which of P.METER_BANKS that poll asked for
@@ -187,7 +187,8 @@ class MixerLink:
         return {'status': self.status,
                 'layout': self.layout.layout if self.layout else None,
                 'values': {str(k): v for k, v in self.layout.values.items()} if self.layout else {},
-                'metered': self._metered(), 'meters': self.levels}
+                'metered': self._metered(), 'meters': self.levels,
+                'meter': {'segments': P.METER_SEGMENTS, 'zero': P.METER_ZERO}}
 
     def _metered(self):
         """The channels the page draws a meter for: key -> how many bars. Call with the lock held."""
@@ -385,7 +386,9 @@ class MixerLink:
                       'reply_sizes': {str(size): n for size, n in sorted(d['poll_sizes'].items())},
                       'last_reply': self._reply_text(d['poll_reply']),
                       'last_reply_not_understood': self._reply_text(d['poll_odd_reply']),
-                      'levels_dbfs': dict(self.levels)}
+                      'levels_are': 'places on the mixer\'s meter: 0 nothing lit, %.3f its 0 mark, 1 clipping'
+                                    % (P.METER_ZERO / P.METER_SEGMENTS),
+                      'levels': dict(self.levels)}
             return {'meters': meters, 'status': self.status,
                     'poll_replies': d['poll_replies'],
                     'messages': {'%d.%d' % k: v for k, v in d['messages'].items()},
@@ -474,10 +477,10 @@ class MixerLink:
             if not self.meters:
                 return
             new = dict(self.levels)
-            new['main'] = [P.level_db(levels[0]), P.level_db(levels[1])]
+            new['main'] = [P.meter_level(levels[0]), P.meter_level(levels[1])]
             for n, level in zip(inputs, levels[P.METER_FIXED:]):
                 if n in self._inputs:
-                    new['in%d' % n] = P.level_db(level)
+                    new['in%d' % n] = P.meter_level(level)
             for key in ['main'] + ['in%d' % n for n in inputs if n in self._inputs]:
                 now = new[key] if key == 'main' else [new[key]]
                 if max(now) >= METER_SIGNAL:
@@ -504,8 +507,9 @@ class MixerLink:
             return
         try:
             keys = sorted(peaks, key=lambda key: (key != 'main', int(key[2:]) if key != 'main' else 0))
-            log.debug('levels in dBFS, the highest since the last such line: %s', ', '.join(
-                '%s %s' % (key, '/'.join('%.1f' % v for v in peaks[key])) for key in keys))
+            log.debug('levels on the mixer\'s meter (0 nothing lit, %.3f its 0 mark, 1 clipping), '
+                      'the highest since the last such line: %s', P.METER_ZERO / P.METER_SEGMENTS, ', '.join(
+                          '%s %s' % (key, '/'.join('%.3f' % v for v in peaks[key])) for key in keys))
         except Exception:                   # for the log only
             log.debug('could not tell the levels', exc_info=True)
 

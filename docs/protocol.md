@@ -251,9 +251,29 @@ reply (7.1):    u32 the request's sequence number
 
 The entry `00 kk 01 00` asks for the level of input kk + 1, measured before
 that input's fader and mute. Main's two levels are after Main's fader and
-mute, and come with every reply, asked for or not. A level is a linear
-amplitude: 1.0 is full scale (0 dBFS) and 0.0 is silence, so
-dB = 20 · log10(level).
+mute, and come with every reply, asked for or not.
+
+A level is a place on the mixer's own meter: 0.0 with nothing lit, 1.0 with
+all of it. Touchmix-Revive took it for a linear amplitude, and so did 0.1.8
+of this project; a real TouchMix-16 says otherwise. With a steady signal
+raised step by step, the levels it sent were:
+
+| The mixer's own meter | Level |
+|-----------------------|-------|
+| lights its first segment | 0.010 |
+| stands at its 0 mark | 0.776 |
+| lights its last yellow segment | 0.977 |
+| shows clipping (the whole meter turns red) | 1.0 |
+
+In QSC's app that meter has 48 segments: 37 green ones up to the 0 mark,
+ten yellow ones and a last one. A screenshot taken at 0.977 has 47 of them
+lit. Lighting the nearest whole number of segments, round(48 · level),
+gives 37, 47 and 48 for the last three rows, and the first row is at the
+step from none to one (0.0104). The page draws its bars this way.
+
+What a place on the meter is in decibels is not known. It is not
+20 · log10(level): that would put the meter's 0 mark 2.2 dB under clipping,
+and QSC's manual has a well set input moving around the 0 mark.
 
 The official app's 52-byte poll has eight entries, for inputs 1 to 8, and
 its reply is 46 bytes: 4 + 2 + 10 levels. The app sends about one poll every
@@ -263,8 +283,9 @@ nobody has decoded.
 
 This project sends two requests in turn, one every 100 ms: the app's own for
 inputs 1 to 8, and the same message with the entries for inputs 9 to 16
-(`kk` = 8…15). Touchmix-Revive's client does the same and a TouchMix-16 on
-firmware 3.0.9551 answers it. Nothing else is asked: entries past input 16
+(`kk` = 8…15). Touchmix-Revive's client does the same, and a TouchMix-16 on
+firmware 3.0.9551 answers it, there and for this project. Nothing else is
+asked: entries past input 16
 gave Touchmix-Revive silence and one value that is no input level, and a
 mixer is no place to try things. If the mixer does not answer the second
 request, the bridge stops sending it for the rest of the run. Before the
@@ -283,8 +304,9 @@ from byte 6, the same bytes are Main left and right followed by one sensible
 level per input. Inputs 9 to 16 never showed anything because they were
 never asked for.
 
-`/api/debug` gives, under `meters`, the levels in dBFS, the sizes of the
-replies seen, and the last reply in hexadecimal, grouped as above.
+`/api/debug` gives, under `meters`, the levels as they came (to a
+thousandth), the sizes of the replies seen, and the last reply in
+hexadecimal, grouped as above.
 
 ## Values on the wire
 
@@ -331,9 +353,13 @@ this project.
 * How the meters of anything but Main and inputs 1 to 16 are asked for: the
   aux outputs, the stereo inputs, playback, the FX returns. The official
   app's third request (see Poll) probably belongs here.
-* How levels in dBFS sit against the marks on the mixer's own meters.
+* What a place on the mixer's meter is in decibels (see Poll). Main's level
+  is after the main fader, so moving that fader by known amounts under a
+  steady tone would give it.
+* Whether a level can go above 1.0, and how the mixer tells its apps that a
+  meter is to stay red until Clear Clip.
 * Why a real mixer once answered with a reply that held no levels (seen by
-  0.1.7 as an empty list, with one input at full level).
+  0.1.7 as an empty list, with one input at full level, and not by 0.1.8).
 * What message 9.1 is on this mixer. One arrived in a session; Touchmix-Revive
   reads it as the new value of a text parameter, such as a song title.
 * How scenes are recalled and how the recorder is driven (the `Global >
