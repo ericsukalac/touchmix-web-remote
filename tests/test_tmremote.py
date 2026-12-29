@@ -229,6 +229,52 @@ class ProtocolTest(unittest.TestCase):
                          [0, 1, P.METER_ZERO, P.METER_SEGMENTS - 1, P.METER_SEGMENTS])
         self.assertEqual((P.METER_SEGMENTS, P.METER_ZERO), (48, 37))
 
+    def test_the_meter_in_decibels_as_a_real_one_was_measured(self):
+        # A TouchMix-16's Main fader held against its meter: the fader's marks, and how far up the
+        # meter (in percent of its height) each one stands. 2 % of the meter to a decibel.
+        read = ((10, 96.6), (5, 86.8), (0, 76.6), (-10, 56.6), (-20, 36.6), (-30, 16.6))
+        for db, percent in read:
+            self.assertLess(abs(P.meter_db(percent / 100) - db), 0.3, (db, percent))
+            self.assertLess(abs(100 * P.meter_place(db) - percent), 0.6, (db, percent))
+        self.assertEqual(P.METER_DB, 50.0)
+        self.assertEqual(P.meter_db(P.METER_ZERO / P.METER_SEGMENTS), 0.0)
+        # the meter ends: -40 on the fader stood at its very bottom
+        self.assertEqual([P.meter_place(db) for db in (-38.6, -40, -200, 11.5, 12, 99)], [0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+        for db in (-38, -20.5, -3, 0, 4.2, 11):
+            self.assertAlmostEqual(P.meter_db(P.meter_place(db)), db, places=9)
+
+    def test_a_level_clips_when_it_lights_the_meter_s_last_segment(self):
+        self.assertEqual([P.meter_clips(v) for v in (1.0, 0.99, 0.9897, 2.0)], [True] * 4)
+        self.assertEqual([P.meter_clips(v) for v in (0.989, 0.9772, 0.5, 0.0, -1.0)], [False] * 5)
+
+    def test_clip_notices_as_a_real_mixer_sent_them(self):
+        # A TouchMix-16, unasked, at the moment its input 1 clipped: first this,
+        first = bytes.fromhex('99999999 0800 ff000100 ff010200')
+        self.assertEqual(P.parse_clip_notice(first), [(0xFF, 0, 1, 0), (0xFF, 1, 2, 0)])
+        # then three times this, 80 ms apart.
+        later = bytes.fromhex('99999999 1000 ff000100 ff000200 ff010200 ff020200')
+        entries = P.parse_clip_notice(later)
+        self.assertEqual(entries, [(0xFF, 0, 1, 0), (0xFF, 0, 2, 0), (0xFF, 1, 2, 0), (0xFF, 2, 2, 0)])
+        # an input is named as a poll asks for it, with ff in front; what the others name is not known
+        self.assertEqual([P.clipped_input(entry) for entry in entries], [1, None, None, None])
+        self.assertEqual([P.clipped_input(entry) for entry in ((0xFF, 15, 1, 0), (0xFF, 16, 1, 0), (0, 3, 1, 0),
+                                                               (0xFF, 3, 1, 1))], [16, None, None, None])
+        self.assertEqual(P.parse_clip_notice(struct.pack('<IH', P.CLIP_NOTICE, 0)), [])
+        # and this came at the start of the session: not a clip notice, whatever it is
+        self.assertIsNone(P.parse_clip_notice(bytes.fromhex('aaaaaaaa 7000') + bytes(112)))
+        for not_one in (b'', first[:5], struct.pack('<IH10f', 7, 40, *[0.5] * 10), first[:-1], first + b'\0'):
+            self.assertIsNone(P.parse_clip_notice(not_one), not_one)
+        # the simulator's own
+        (kind, payload), = P.Splitter().feed(P.clip_notice(entries))
+        self.assertEqual((kind, payload), (P.POLL_RESP, later))
+
+    def test_an_action_s_numbers_are_read_without_its_text(self):
+        payload = struct.pack('<HfIH', 28, 1.0, 0x00010002, 6) + b'secret'
+        self.assertEqual(P.parse_action(payload), (28, 1.0, 0x00010002, 6))
+        self.assertEqual(P.parse_action(payload[:12]), (28, 1.0, 0x00010002, 6))
+        with self.assertRaises(P.ProtocolError):
+            P.parse_action(payload[:11])
+
     def test_splitter_handles_any_segmentation(self):
         stream = P.hello('a', 'b') + P.param_set([(1, 0.5), (2, 1.0)]) + P.poll(1)
         for size in (1, 2, 5, 7, 64, len(stream)):
@@ -771,12 +817,13 @@ class MeterTest(unittest.TestCase):
         snapshot = json.loads(first[1])
         self.assertEqual(snapshot['meters'], expected)
         self.assertEqual(snapshot['metered'], dict({'in%d' % n: 1 for n in range(1, 17)}, main=2))
-        self.assertEqual(snapshot['meter'], {'segments': 48, 'zero': 37})
+        self.assertEqual(snapshot['meter'], {'segments': 48, 'zero': 37, 'db': 50.0})
+        self.assertEqual(snapshot['clips'], ['main'])           # Main's left side stands at the top
         demo.levels[5] = 0.5
         event, data = sub.get(timeout=3)
         self.assertEqual((event, json.loads(data)), ('meters', dict(expected, in5=0.5)))
         with self.assertRaises(queue.Empty):
-            sub.get(timeout=0.5)            # nothing changes, so nothing is sent
+            sub.get(timeout=0.5)            # nothing changes, so nothing is sent: a light that is on stays on
 
     def test_both_halves_of_the_inputs_are_asked_for_in_turn_with_the_app_s_own_message(self):
         self.start()
@@ -935,9 +982,223 @@ class MeterTest(unittest.TestCase):
         seq, levels = P.parse_poll_reply(reply[6:])
         self.assertEqual((seq, len(levels), levels[:2], levels[-1]), (4, 10, [0.0, 0.0], 0.0))
         self.assertTrue(all(math.isfinite(v) and 0 <= v < 1 for v in levels))
-        # the simulator's own scale: 2 dB to a segment, the 0 mark where the real meter has it
-        self.assertEqual([DemoMixer._meter(db) for db in (0, 2, 22, 40, -74, -200)],
-                         [37 / 48, 38 / 48, 1.0, 1.0, 0.0, 0.0])
+        # the simulator's meter has the scale measured on a real one: 2 % of it to a decibel
+        self.assertEqual([DemoMixer._meter(db) for db in (0, 22, 40, -74, -200)], [37 / 48, 1.0, 1.0, 0.0, 0.0])
+        self.assertAlmostEqual(DemoMixer._meter(5), 37 / 48 + 0.1)
+        self.assertAlmostEqual(DemoMixer._meter(-30), 37 / 48 - 0.6)
+
+    def test_the_simulated_snare_clips_now_and_then_and_the_mixer_says_so(self):
+        lively = DemoMixer(lively=True)
+        self.addCleanup(lively.close)
+        ask = P.poll(5, P.METER_BANKS[0])[6:]
+        for age, clips in ((3.0, False), (DemoMixer.CLIP_FIRST + 0.2, True), (DemoMixer.CLIP_FIRST + 5, False),
+                           (DemoMixer.CLIP_FIRST + DemoMixer.CLIP_EVERY + 0.2, True)):
+            lively._started = time.monotonic() - age
+            messages = P.Splitter().feed(lively._poll_reply(ask))
+            self.assertEqual(lively.level(DemoMixer.CLIPS) == 1.0, clips, age)
+            self.assertEqual(len(messages), 2 if clips else 1, age)
+            self.assertEqual(P.parse_poll_reply(messages[0][1])[0], 5)
+            if clips:
+                self.assertEqual(P.parse_clip_notice(messages[1][1]), [(0xFF, DemoMixer.CLIPS - 1, 1, 0)])
+        quiet = DemoMixer()
+        self.addCleanup(quiet.close)
+        quiet._started = time.monotonic() - DemoMixer.CLIP_FIRST - 0.2
+        self.assertEqual(quiet.level(DemoMixer.CLIPS), 0.0)     # no band, no clip
+
+
+class ClipLightTest(unittest.TestCase):
+    """A clip light goes on when its channel clips, and stays on until a page
+    clears it. Nothing about it is sent to the mixer."""
+
+    def start(self, demo=None, **options):
+        self.demo = demo or DemoMixer()
+        self.link = MixerLink(host=self.demo.host, port=self.demo.port, client_name='Test-Client', **options)
+        self.link.start()
+        self.addCleanup(self.demo.close)
+        self.addCleanup(self.link.stop, 3.0)
+        wait_for(lambda: online(self.link), what='link online')
+        wait_for(lambda: self.link._answered[0] and (self.link._answered[1] or not self.link.meters),
+                 what='levels of all inputs')
+
+    def lights(self):
+        with self.link.lock:
+            return self.link._clips_shown()
+
+    def tell(self, message):
+        """The mixer sends this of its own accord."""
+        for client in list(self.demo.clients):
+            client.sendall(message)
+
+    def notices(self):
+        return self.link.debug['clip_notices']
+
+    def sent_by_the_bridge(self):
+        return [kind for kind, _ in list(self.demo.received)]
+
+    def test_a_level_at_the_top_of_the_meter_lights_it_until_it_is_cleared(self):
+        self.start()
+        sub, first = self.link.subscribe()
+        self.assertEqual(json.loads(first[1])['clips'], [])
+        self.demo.levels.update({3: 1.0, 12: 0.99, 5: 0.989, 'main': (0.5, 1.0)})
+        wait_for(lambda: self.lights() == ['main', 'in3', 'in12'], what='three clip lights')
+        events = []
+        try:
+            while True:
+                events.append(sub.get(timeout=0.4))
+        except queue.Empty:
+            pass
+        self.assertEqual(json.loads([data for event, data in events if event == 'clips'][-1]), ['main', 'in3', 'in12'])
+
+        # the signal drops: the bars follow it, the lights stay
+        self.demo.levels.update({3: 0.5, 12: 0.0, 'main': (0.5, 0.5)})
+        wait_for(lambda: self.link.levels.get('in3') == 0.5 and self.link.levels.get('in12') == 0.0, what='lower levels')
+        time.sleep(0.4)
+        self.assertEqual(self.lights(), ['main', 'in3', 'in12'])
+        self.assertEqual(self.link.debug_info()['meters']['clip_lights'], ['main', 'in3', 'in12'])
+
+        self.assertEqual(self.link.clear_clips(['in3', 'in7', 'nonsense']), ['in3'])
+        self.assertEqual(self.lights(), ['main', 'in12'])
+        self.assertEqual(sub.get(timeout=2), ('clips', '["main","in12"]'))
+        self.assertEqual(self.link.clear_clips(), ['main', 'in12'])
+        self.assertEqual(self.link.clear_clips(), [])
+        self.assertEqual(sub.get(timeout=2), ('clips', '[]'))
+        time.sleep(0.4)
+        self.assertEqual(self.lights(), [])
+        # clearing is the page's own business: the mixer was sent polls and nothing else
+        self.assertEqual(set(self.sent_by_the_bridge()) - {P.HELLO, P.POLL_REQ}, set())
+
+    def test_a_channel_that_still_clips_gets_its_light_back(self):
+        self.start()
+        self.demo.levels[4] = 1.0
+        wait_for(lambda: self.lights() == ['in4'], what='clip light')
+        self.assertEqual(self.link.clear_clips(), ['in4'])
+        wait_for(lambda: self.lights() == ['in4'], what='clip light again')
+
+    def test_the_mixer_names_an_input_that_clipped_between_two_looks_at_the_levels(self):
+        notice = P.clip_notice([(0xFF, 11, 1, 0), (0xFF, 0, 2, 0)])
+        with mock.patch.object(link_module, 'CLIP_QUIET', 1.0):
+            self.start()
+            with self.assertLogs('tmremote', 'DEBUG') as logs:
+                self.tell(notice)
+                wait_for(lambda: self.lights() == ['in12'], what='clip light of the input the mixer named')
+            self.assertEqual([line.split('tmremote:', 1)[1] for line in logs.output], [
+                'the mixer names what has clipped: input 12 and ff000200 (not worked out) '
+                '(14 bytes: 99999999 0800 ff0b0100 ff000200)',
+                'clip light on: in12 (the mixer named it)'])
+            self.assertEqual(self.link.levels['in12'], 0.0)
+
+            # Cleared on the page while the mixer goes on naming it: the light stays out. It is
+            # not known whether a mixer repeats the list for as long as its own light is on.
+            self.assertEqual(self.link.clear_clips(), ['in12'])
+            for n in (2, 3, 4):
+                self.tell(notice)
+                wait_for(lambda: self.notices() >= n, what='notice %d' % n)
+                time.sleep(0.2)
+            self.assertEqual(self.lights(), [])
+
+            # the list changes: another input clips as well. Only that one is new.
+            with self.assertLogs('tmremote', 'DEBUG') as logs:
+                self.tell(P.clip_notice([(0xFF, 11, 1, 0), (0xFF, 1, 1, 0)]))
+                wait_for(lambda: self.lights() == ['in2'], what='clip light of the second input')
+            self.assertIn('the mixer names what has clipped: inputs 12, 2 (14 bytes: 99999999 0800 ff0b0100 ff010100)',
+                          logs.output[0])
+
+            # the mixer falls silent, and the log says how long it went on
+            with self.assertLogs('tmremote', 'DEBUG') as logs:
+                wait_for(lambda: self.link._notice is None, what='end of the notices')
+            self.assertRegex(logs.output[-1], r'the mixer has stopped naming what clipped: 5 messages in \d\.\d s, '
+                                              r'the last 1\.\d s ago, with inputs 12, 2$')
+
+            # named again after the silence: it has clipped again
+            self.tell(notice)
+            wait_for(lambda: self.lights() == ['in2', 'in12'], what='clip light of input 12 again')
+        info = self.link.debug_info()['meters']
+        self.assertEqual((info['clip_notices'], info['last_clip_notice'], info['replies_not_understood']),
+                         (6, '14 bytes: 99999999 0800 ff0b0100 ff000200', 0))
+        self.assertEqual(set(self.sent_by_the_bridge()) - {P.HELLO, P.POLL_REQ}, set())
+
+    def test_notices_are_not_poll_replies_and_one_of_another_kind_is_only_logged(self):
+        self.start()
+        other = P.frame(P.POLL_RESP, bytes.fromhex('aaaaaaaa 7000') + bytes(112))
+        answered = list(self.link._answered)
+        with self.assertLogs('tmremote', 'DEBUG') as logs:
+            for _ in range(link_module.ODD_LOGGED + 3):
+                self.tell(other)
+            self.tell(P.clip_notice([]))
+            wait_for(lambda: self.notices() == 1, what='the empty clip notice')
+        told = [line for line in logs.output if 'no poll asked for' in line]
+        self.assertEqual(len(told), link_module.ODD_LOGGED)
+        self.assertIn('message from the mixer that no poll asked for, numbered aaaaaaaa: 118 bytes: aaaaaaaa 7000 '
+                      '00000000', told[0])
+        self.assertTrue(any('the mixer names what has clipped: nothing: an empty list (6 bytes: 99999999 0000)' in line
+                            for line in logs.output), logs.output)
+        info = self.link.debug_info()['meters']
+        self.assertEqual((info['other_unasked'], info['replies_not_understood'], info['clip_lights']),
+                         (link_module.ODD_LOGGED + 3, 0, []))
+        self.assertTrue(info['last_other_unasked'].startswith('118 bytes: aaaaaaaa 7000 '))
+        self.assertTrue(online(self.link))
+        wait_for(lambda: self.link._answered[0] > answered[0] + 3, what='levels still coming')
+
+    def test_other_messages_are_logged_by_kind_and_number_never_by_their_text(self):
+        self.start()
+        action = struct.pack('<HfIH', 28, 1.0, 0x00010002, 12) + b'secret words'
+        with self.assertLogs('tmremote', 'DEBUG') as logs:
+            self.tell(P.frame((8, 3), action))
+            self.tell(P.frame((9, 1), struct.pack('<HH', 7, 12) + b'secret words'))
+            self.tell(P.frame((11, 2), bytes(range(20))))
+            for _ in range(link_module.OTHER_LOGGED + 5):
+                self.tell(P.frame((8, 3), struct.pack('<HfIH', 14, 0.0, 0, 0)))
+            self.tell(P.frame((12, 1), b''))
+            wait_for(lambda: self.link.debug['messages'][(12, 1)] == 1, what='the last message')
+        lines = [line.split('tmremote:', 1)[1] for line in logs.output if 'not used by the page' in line]
+        self.assertEqual(lines[:3], [
+            'message 8.3 from the mixer, not used by the page: an action: code 28, value 1, number 0x00010002, '
+            'text of 12 bytes (not logged), 24 bytes in all',
+            'message 9.1 from the mixer, not used by the page: 16 bytes, a text value (not logged)',
+            'message 11.2 from the mixer, not used by the page: 20 bytes: 000102030405060708090a0b0c0d0e0f ...'])
+        self.assertEqual(sum(1 for line in lines if line.startswith('message 8.3 ')), link_module.OTHER_LOGGED)
+        self.assertEqual(lines[-2], 'message 8.3 from the mixer, not used by the page: an action: code 14, value 0, '
+                                    'number 0x00000000, text of 0 bytes (not logged), 12 bytes in all. '
+                                    'No more of this kind in this session')
+        self.assertEqual(lines[-1], 'message 12.1 from the mixer, not used by the page: 0 bytes: ')
+        self.assertNotIn('secret', ''.join(logs.output))
+        # the message that comes with every session is not worth a line
+        self.assertEqual(self.link.debug['messages'][P.SESSION], 1)
+        self.assertTrue(online(self.link))
+
+    def test_without_meters_there_are_no_clip_lights(self):
+        demo = DemoMixer()
+        demo.levels.update({1: 1.0, 'main': (1.0, 1.0)})
+        self.start(demo, meters=False)
+        self.tell(P.clip_notice([(0xFF, 1, 1, 0)]))
+        wait_for(lambda: self.notices() == 1, what='notice')
+        time.sleep(0.3)
+        self.assertEqual(self.lights(), [])
+        self.assertEqual(self.link.clips, set())
+        sub, first = self.link.subscribe()
+        self.assertEqual(json.loads(first[1])['clips'], [])
+
+    def test_the_lights_outlast_the_connection(self):
+        self.start()
+        self.demo.levels[6] = 1.0
+        wait_for(lambda: self.lights() == ['in6'], what='clip light')
+        self.demo.levels[6] = 0.2
+        wait_for(lambda: self.link.levels.get('in6') == 0.2, what='lower level')
+        sub, _ = self.link.subscribe()
+        self.link.reconnect()
+        wait_for(lambda: self.link.status['state'] != 'online', what='link dropping the session')
+        wait_for(lambda: online(self.link), timeout=15, what='link back online')
+        self.assertEqual(self.lights(), ['in6'])
+        inits = []
+        try:
+            while True:
+                event, data = sub.get(timeout=0.3)
+                if event == 'init':
+                    inits.append(json.loads(data))
+        except queue.Empty:
+            pass
+        self.assertEqual(inits[-1]['clips'], ['in6'])           # the page is told again with the settings
+        self.assertEqual(self.link.clear_clips(['in6']), ['in6'])
 
 
 class HeardTest(unittest.TestCase):
@@ -1155,6 +1416,53 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(info['meters']['levels']['main'], [0.0, 0.0])
         self.assertEqual(info['meters']['levels_are'],
                          "places on the mixer's meter: 0 nothing lit, 0.771 its 0 mark, 1 clipping")
+
+    def test_clip_lights_come_down_the_event_stream_and_a_page_puts_them_out(self):
+        json_type = {'Content-Type': 'application/json'}
+
+        def tidy():
+            self.demo.levels.clear()
+            wait_for(lambda: self.link.levels.get('in7') == 0.0 and self.link.levels.get('in9') == 0.0,
+                     what='silence again')
+            self.link.clear_clips()
+        self.addCleanup(tidy)
+        _, next_event = self.events()
+        event, data = next_event()
+        self.assertEqual((event, data['clips'], data['meter']), ('init', [], {'segments': 48, 'zero': 37, 'db': 50.0}))
+        self.demo.levels.update({7: 1.0, 9: 1.0})
+        seen = []
+        while seen[-1:] != [('clips', ['in7', 'in9'])]:
+            seen.append(next_event())
+            self.assertLess(len(seen), 40, seen)
+        self.demo.levels.update({7: 0.3, 9: 0.3})
+        wait_for(lambda: self.link.levels.get('in7') == 0.3 and self.link.levels.get('in9') == 0.3, what='lower levels')
+
+        status, body = self.request('POST', '/api/clips', '{"clear": ["in7", "in1"]}', json_type)
+        self.assertEqual((status, json.loads(body)), (200, {'ok': True, 'cleared': ['in7']}))
+        while seen[-1] != ('clips', ['in9']):
+            seen.append(next_event())
+            self.assertLess(len(seen), 80, seen)
+        self.assertEqual(json.loads(self.request('GET', '/api/debug')[1])['meters']['clip_lights'], ['in9'])
+        status, body = self.request('POST', '/api/clips', '{"clear": "all"}', json_type)
+        self.assertEqual((status, json.loads(body)), (200, {'ok': True, 'cleared': ['in9']}))
+        status, body = self.request('POST', '/api/clips', '{"clear": "all"}', json_type)
+        self.assertEqual((status, json.loads(body)), (200, {'ok': True, 'cleared': []}))
+
+    def test_clearing_clip_lights_is_refused_to_other_sites_and_to_nonsense(self):
+        json_type = {'Content-Type': 'application/json'}
+        with self.link.lock:
+            self.link._set_clips({'in2'})
+        self.addCleanup(self.link.clear_clips)
+        for body in ('not json', '{}', '{"clear": 5}', '{"clear": [1, 2]}', '{"clear": "some"}', '{"clear": null}',
+                     '[]', '"all"'):
+            self.assertEqual(self.request('POST', '/api/clips', body, json_type)[0], 400, body)
+        self.assertEqual(self.request('POST', '/api/clips', '{"clear": "all"}', {'Content-Type': 'text/plain'})[0], 403)
+        self.assertEqual(self.request('POST', '/api/clips', '{"clear": "all"}',
+                                      {'Content-Type': 'application/json', 'Origin': 'http://evil.example'})[0], 403)
+        self.assertEqual(self.link.clips, {'in2'})
+        self.assertEqual(self.request('POST', '/api/clips', '{"clear": []}', json_type),
+                         (200, b'{"ok":true,"cleared":[]}'))
+        self.assertEqual(self.link.clips, {'in2'})
 
     def test_levels_come_down_the_event_stream(self):
         _, next_event = self.events()

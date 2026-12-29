@@ -68,8 +68,9 @@ segments.
 | 4.2 | mixer → client | One parameter value, unsolicited |
 | 5.1 | both | Parameter changes |
 | 6.1 | client → mixer | Poll: a request for meter levels |
-| 7.1 | mixer → client | The levels asked for |
-| 9.1 | mixer → client | Seen once on a real mixer. Touchmix-Revive reads it as the new value of a text parameter, such as a song title. This project ignores it |
+| 7.1 | mixer → client | The levels asked for. Also sent unasked, with a number no poll has: a list of what has clipped (see Clip notices) |
+| 8.3 | both | An action. Touchmix-Revive worked out its layout and uses it for scene recall. This project sends none; one that arrives is noted in the log by its numbers |
+| 9.1 | mixer → client | Seen once on a real mixer. Touchmix-Revive reads it as the new value of a text parameter, such as a song title. This project ignores it, and notes its size in the log |
 
 ### Hello (1.3)
 
@@ -271,9 +272,27 @@ lit. Lighting the nearest whole number of segments, round(48 · level),
 gives 37, 47 and 48 for the last three rows, and the first row is at the
 step from none to one (0.0104). The page draws its bars this way.
 
-What a place on the meter is in decibels is not known. It is not
-20 · log10(level): that would put the meter's 0 mark 2.2 dB under clipping,
-and QSC's manual has a well set input moving around the 0 mark.
+The meter is linear in decibels: 2 % of its height to a decibel, 50 dB from
+bottom to top. The same mixer's Main fader, held against Main's level under
+a steady signal (Main's level is taken after that fader):
+
+| Main fader | Level |
+|------------|-------|
+| +10 dB | 0.966 |
+| +5 dB | 0.868 |
+| 0 dB | 0.766 |
+| -10 dB | 0.566 |
+| -20 dB | 0.366 |
+| -30 dB | 0.166 |
+| -40 dB | 0 |
+
+So a level is `(level - 37/48) · 50` decibels from the meter's 0 mark, and
+the meter runs from about 38.5 dB below that mark to about 11.5 above it.
+The 0 mark itself is known to about half a decibel: this table has it at
+0.766, the one above at 0.776, and the 37th segment ends at 0.771. It is
+not 20 · log10(level), which would put the 0 mark 2.2 dB under clipping.
+The page gives levels in decibels from the 0 mark and marks every 10 dB
+beside its bars.
 
 The official app's 52-byte poll has eight entries, for inputs 1 to 8, and
 its reply is 46 bytes: 4 + 2 + 10 levels. The app sends about one poll every
@@ -307,6 +326,52 @@ never asked for.
 `/api/debug` gives, under `meters`, the levels as they came (to a
 thousandth), the sizes of the replies seen, and the last reply in
 hexadecimal, grouped as above.
+
+### Clip notices (7.1, unasked)
+
+A real TouchMix-16 also sends 7.1 messages that answer no poll. Their first
+four bytes, where a reply has the poll's sequence number, are a fixed
+number instead. Two have been seen, in the log of 0.1.9:
+
+```
+aaaaaaaa 7000  then 112 zero bytes         once, at the start of the session
+99999999 0800  ff000100 ff010200           when input 1 began to clip
+99999999 1000  ff000100 ff000200 ff010200 ff020200     three times, 80 ms apart
+```
+
+The second kind is a list of what has clipped: after the number comes a
+16-bit count of the bytes that follow, then entries of four bytes. `ff kk
+01 00` is input kk + 1, which is that input's entry in a poll with `ff` in
+front. What the entries `ff kk 02 00` name is not known; only input 1 was
+clipping, and Main was not. The first kind has room for 28 such entries or
+for 28 levels, all zero. It may be the same list for another state.
+
+That log stops there, because 0.1.9 wrote down only the first five messages
+it could not read. So it is not known whether the mixer repeats the list
+for as long as its own clip indicator is on, or only while the signal
+clips, nor what it sends when Clear Clip is pressed on the mixer or in
+QSC's app. No parameter change came from the mixer in that session, so
+Clear Clip, if it was pressed, does not show as one. Touchmix-Revive found in
+the official app's code that the mixer sends 8.3 actions with the codes 10,
+14, 15, 18, 28, 29, 31, 34, 43 and 45, some of them for "alerts, clear
+clips and so on", not decoded.
+
+What this project does with it, since 0.1.10:
+
+* An input gets its clip light on the page when its level lights the
+  meter's last segment, or when the mixer names it in such a list and had
+  not named it in the half second before. A light stays on until someone
+  clears it on the page.
+* A name that merely stays in the list does not bring back a light that was
+  cleared on the page. Otherwise a mixer that repeats the list would keep
+  the light on for good.
+* Clearing is the page's own business. Nothing is sent to the mixer: the
+  parameters `Global > Misc Input > Clear clip` and `Clear solo` exist in
+  the settings file, but what the mixer expects in them is not known, and a
+  mixer is no place to find out by trying.
+* The log has every change of the list, a line when the lists stop (how
+  many came, over how long), and any 8.3 or other unused message by its
+  kind, size and numbers. Text in such a message is never logged.
 
 ## Values on the wire
 
@@ -353,11 +418,15 @@ this project.
 * How the meters of anything but Main and inputs 1 to 16 are asked for: the
   aux outputs, the stereo inputs, playback, the FX returns. The official
   app's third request (see Poll) probably belongs here.
-* What a place on the mixer's meter is in decibels (see Poll). Main's level
-  is after the main fader, so moving that fader by known amounts under a
-  steady tone would give it.
-* Whether a level can go above 1.0, and how the mixer tells its apps that a
-  meter is to stay red until Clear Clip.
+* Whether a level can go above 1.0.
+* Whether the mixer repeats its list of clipped channels until Clear Clip,
+  what the entries with a 2 in third place name, what the message numbered
+  `0xaaaaaaaa` is, and what Clear Clip sends (see Clip notices). A log made
+  with 0.1.10 of a clip followed, some seconds later, by Clear Clip on the
+  mixer would show the first and the last.
+* How a client clears the mixer's clip indicators, and its cues, in one go.
+  The page's Clear cue switches off each cue that is on, one parameter
+  each; its Clear clip does not reach the mixer.
 * Why a real mixer once answered with a reply that held no levels (seen by
   0.1.7 as an empty list, with one input at full level, and not by 0.1.8).
 * What message 9.1 is on this mixer. One arrived in a session; Touchmix-Revive

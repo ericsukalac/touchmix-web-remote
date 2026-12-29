@@ -43,6 +43,9 @@ METER_SIGNAL = 0.5 / P.METER_SEGMENTS    # the mixer's meter lights its first se
 METER_LOG_EVERY = 30.0     # while there is signal, the log notes the highest levels this often
 POLLS_KEPT = 64            # polls whose answer is still waited for
 ODD_LOGGED = 5             # poll replies that could not be read, given in the log per session
+CLIP_QUIET = 0.5           # the mixer names what clips every 80 ms or so; this long without is the end of a run
+NOTICE_LINES = 60          # log lines for the lists of a session's clip notices
+OTHER_LOGGED = 20          # log lines for messages of one kind that the bridge has no use for, per session
 EVENTS_KEPT = 2000         # events waiting for one browser; more than this and it has stopped reading
 
 
@@ -129,7 +132,8 @@ class MixerLink:
         self.subscribers = set()
         self.debug = {'poll_reply': None, 'poll_replies': 0, 'messages': collections.Counter(),
                       'unknown_ids': collections.Counter(), 'sets_sent': 0,
-                      'poll_sizes': collections.Counter(), 'poll_odd': 0, 'poll_odd_reply': None}
+                      'poll_sizes': collections.Counter(), 'poll_odd': 0, 'poll_odd_reply': None,
+                      'clip_notices': 0, 'clip_notice': None, 'unasked': 0, 'unasked_reply': None}
 
         self.meters = bool(meters)
         self.levels = {}             # channel key -> level, 0 to 1 on the mixer's meter; 'main' -> [left, right]
@@ -141,6 +145,13 @@ class MixerLink:
         self._replies_before = 0     # poll replies there had been when inputs 9 to 16 were first asked for
         self._odd_logged = 0
         self._peaks = {}             # for the log: channel key -> [highest levels] since they were last told
+
+        self.clips = set()           # keys of the channels whose clip light is on, until a page clears it
+        self._named = {}             # channel key -> when the mixer last named it in a clip notice
+        self._notice = None          # the run of clip notices coming in now: first, last, count, entries
+        self._notice_lines = 0
+        self._unasked_logged = 0
+        self._other_logged = collections.Counter()   # message kind -> log lines it has had this session
 
         self._pending = collections.OrderedDict()    # param_id -> value, waiting to be sent
         self._wake = threading.Event()
@@ -187,8 +198,8 @@ class MixerLink:
         return {'status': self.status,
                 'layout': self.layout.layout if self.layout else None,
                 'values': {str(k): v for k, v in self.layout.values.items()} if self.layout else {},
-                'metered': self._metered(), 'meters': self.levels,
-                'meter': {'segments': P.METER_SEGMENTS, 'zero': P.METER_ZERO}}
+                'metered': self._metered(), 'meters': self.levels, 'clips': self._clips_shown(),
+                'meter': {'segments': P.METER_SEGMENTS, 'zero': P.METER_ZERO, 'db': P.METER_DB}}
 
     def _metered(self):
         """The channels the page draws a meter for: key -> how many bars. Call with the lock held."""
@@ -386,6 +397,11 @@ class MixerLink:
                       'reply_sizes': {str(size): n for size, n in sorted(d['poll_sizes'].items())},
                       'last_reply': self._reply_text(d['poll_reply']),
                       'last_reply_not_understood': self._reply_text(d['poll_odd_reply']),
+                      'clip_lights': self._clips_shown(),
+                      'clip_notices': d['clip_notices'],
+                      'last_clip_notice': self._reply_text(d['clip_notice']),
+                      'other_unasked': d['unasked'],
+                      'last_other_unasked': self._reply_text(d['unasked_reply']),
                       'levels_are': 'places on the mixer\'s meter: 0 nothing lit, %.3f its 0 mark, 1 clipping'
                                     % (P.METER_ZERO / P.METER_SEGMENTS),
                       'levels': dict(self.levels)}
@@ -454,6 +470,9 @@ class MixerLink:
         except P.ProtocolError:
             seq, levels = None, []
         with self.lock:
+            if seq in (P.CLIP_NOTICE, P.OTHER_NOTICE) and seq not in self._polls:
+                self._take_notice(seq, payload)
+                return
             d['poll_replies'] += 1
             d['poll_sizes'][len(payload)] += 1
             d['poll_reply'] = payload
@@ -481,11 +500,154 @@ class MixerLink:
             for n, level in zip(inputs, levels[P.METER_FIXED:]):
                 if n in self._inputs:
                     new['in%d' % n] = P.meter_level(level)
+            clipping = []
             for key in ['main'] + ['in%d' % n for n in inputs if n in self._inputs]:
                 now = new[key] if key == 'main' else [new[key]]
                 if max(now) >= METER_SIGNAL:
                     self._peaks[key] = [max(pair) for pair in zip(self._peaks.get(key, now), now)]
+                if any(P.meter_clips(v) for v in now):
+                    clipping.append(key)
             self._set_levels(new)
+            self._latch(clipping, 'its level reached the top of the meter')
+
+    # ------------------------------------------------------------ clip lights
+
+    @staticmethod
+    def _in_order(keys):
+        return sorted(keys, key=lambda key: (key != 'main', int(key[2:]) if key[2:].isdigit() else 0, key))
+
+    def _clips_shown(self):
+        """The channels whose clip light is on, as the page gets them. Call with the lock held."""
+        metered = self._metered()
+        return self._in_order(key for key in self.clips if key in metered)
+
+    def _set_clips(self, clips):
+        """Call with the lock held."""
+        before = self._clips_shown()
+        self.clips = set(clips)
+        now = self._clips_shown()
+        if now != before:
+            self._publish('clips', now)
+
+    def _latch(self, keys, why):
+        """Switch on the clip light of each of these channels that has a
+        meter. It stays on until a page clears it: the meter itself only
+        shows a clip for as long as it lasts. Call with the lock held."""
+        if not keys or not self.meters:
+            return
+        metered = self._metered()
+        new = [key for key in keys if key in metered and key not in self.clips]
+        if new:
+            self._set_clips(self.clips.union(new))
+            log.debug('clip light on: %s (%s)', ', '.join(self._in_order(new)), why)
+
+    def clear_clips(self, keys=None):
+        """Put out the clip lights of these channels, or of all. Returns
+        those that were on. This is the page's own doing: nothing is sent to
+        the mixer, whose clip lights have their own Clear Clip. A channel
+        that is still clipping gets its light back with the next level."""
+        with self.lock:
+            gone = set(self.clips) if keys is None else self.clips.intersection(keys)
+            if gone:
+                self._set_clips(self.clips - gone)
+                log.debug('clip light cleared from a page: %s', ', '.join(self._in_order(gone)))
+            return self._in_order(gone)
+
+    def _take_notice(self, seq, payload):
+        """A 7.1 message that no poll asked for. Call with the lock held.
+
+        One numbered P.CLIP_NOTICE lists what has clipped (see protocol.py for
+        how much of that is known). An input that it names, and did not name
+        in the half second before, gets its clip light: the mixer sees a clip
+        that falls between two looks at the levels. It is not known whether
+        the mixer keeps sending the list while its own clip light is on, so
+        a name that merely stays in the list does not switch a light back on
+        that a page has cleared.
+
+        The log gets each list as it changes, and a line when the notices
+        stop, so that a log of a clip followed by Clear Clip on the mixer
+        shows what the mixer does."""
+        d = self.debug
+        entries = P.parse_clip_notice(payload)
+        if entries is None:
+            d['unasked'] += 1
+            d['unasked_reply'] = payload
+            if self._unasked_logged < ODD_LOGGED:
+                self._unasked_logged += 1
+                log.debug('message from the mixer that no poll asked for, numbered %08x: %s', seq,
+                          self._reply_text(payload))
+            return
+        now = time.monotonic()
+        d['clip_notices'] += 1
+        d['clip_notice'] = payload
+        run = self._notice
+        if run is not None and now - run['last'] > CLIP_QUIET:
+            self._end_notices(now)
+            run = None
+        if run is None:
+            run = self._notice = {'first': now, 'last': now, 'count': 0, 'entries': None}
+        run['count'] += 1
+        run['last'] = now
+        if entries != run['entries']:
+            run['entries'] = entries
+            if self._notice_lines < NOTICE_LINES:
+                self._notice_lines += 1
+                log.debug('the mixer names what has clipped: %s (%s)%s', self._clip_names(entries),
+                          self._reply_text(payload),
+                          '. No more such lines in this session' if self._notice_lines == NOTICE_LINES else '')
+        named = ['in%d' % n for n in map(P.clipped_input, entries) if n in self._inputs]
+        fresh = [key for key in named if key not in self._named or now - self._named[key] > CLIP_QUIET]
+        for key in named:
+            self._named[key] = now
+        self._latch(fresh, 'the mixer named it')
+
+    @staticmethod
+    def _clip_names(entries):
+        inputs = [n for n in map(P.clipped_input, entries) if n]
+        others = [bytes(entry).hex() for entry in entries if not P.clipped_input(entry)]
+        parts = []
+        if inputs:
+            parts.append('input%s %s' % ('' if len(inputs) == 1 else 's', ', '.join(str(n) for n in inputs)))
+        if others:
+            parts.append('%s (not worked out)' % ' '.join(others))
+        return ' and '.join(parts) or 'nothing: an empty list'
+
+    def _end_notices(self, now=None):
+        """The log line for a run of clip notices that is over. Call with the lock held."""
+        run, self._notice = self._notice, None
+        if run is None:
+            return
+        now = time.monotonic() if now is None else now
+        log.debug('the mixer has stopped naming what clipped: %d message%s in %.1f s, the last %.1f s ago, with %s',
+                  run['count'], '' if run['count'] == 1 else 's', run['last'] - run['first'], now - run['last'],
+                  self._clip_names(run['entries'] or []))
+
+    def _tell_notices(self):
+        """Note the end of a run of clip notices once none has come for a while."""
+        with self.lock:
+            run = self._notice
+            if run is not None and time.monotonic() - run['last'] > CLIP_QUIET:
+                self._end_notices()
+
+    def _other(self, kind, payload):
+        """A message the bridge has no use for. The log gets its kind and
+        size, and the numbers of an action: Clear Clip may well arrive as
+        one. Text is left out, for it can be a name or a password."""
+        if self._other_logged[kind] >= OTHER_LOGGED:
+            return
+        self._other_logged[kind] += 1
+        try:
+            if kind[0] == 8 and len(payload) >= 12:
+                shown = 'an action: code %d, value %g, number 0x%08x, text of %d bytes (not logged)' \
+                    % P.parse_action(payload) + ', %d bytes in all' % len(payload)
+            elif kind[0] == 9:
+                shown = '%d bytes, a text value (not logged)' % len(payload)
+            else:
+                shown = '%d bytes: %s%s' % (len(payload), payload[:16].hex(), ' ...' if len(payload) > 16 else '')
+            log.debug('message %d.%d from the mixer, not used by the page: %s%s', kind[0], kind[1], shown,
+                      '. No more of this kind in this session' if self._other_logged[kind] == OTHER_LOGGED else '')
+        except Exception:                   # for the log only
+            log.debug('could not tell of a message %r', kind, exc_info=True)
 
     @staticmethod
     def _reply_text(payload):
@@ -520,10 +682,15 @@ class MixerLink:
             self._odd_logged = 0
             self._peaks = {}
             self._set_levels({})
+            self._named = {}
+            self._notice = None
+            self._notice_lines = self._unasked_logged = 0
+            self._other_logged = collections.Counter()
 
     def _meters_end(self):
         self._tell_levels()
         with self.lock:
+            self._end_notices()
             asked_to_close = self._sock is None        # reconnect() or stop(), not the mixer or the network
             if self._more_off is None and not self._answered[1] \
                     and self._asked[1] >= (3 if asked_to_close else 1):
@@ -737,6 +904,8 @@ class MixerLink:
                 if now >= next_levels:
                     self._tell_levels()
                     next_levels = now + METER_LOG_EVERY
+                if self._notice is not None:
+                    self._tell_notices()
                 if now - last_set >= SET_INTERVAL:
                     with self.lock:
                         batch = []
@@ -771,6 +940,8 @@ class MixerLink:
             self._take_levels(payload)
         elif kind == P.FILE:
             self._file_chunk(payload, files)
+        elif kind != P.SESSION:             # that one comes with every session, and says nothing known
+            self._other(kind, payload)
 
     def _incoming(self, updates):
         with self.lock:

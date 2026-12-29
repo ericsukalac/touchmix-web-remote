@@ -2,8 +2,9 @@
 the mixer link.
 
     GET  /                the UI
-    GET  /api/events      server-sent events: init, set, status, meters, ping
+    GET  /api/events      server-sent events: init, set, status, meters, clips, ping
     POST /api/set         {"cid": "...", "changes": [[param_id, value], ...]}
+    POST /api/clips       {"clear": "all"} or {"clear": ["in1", ...]}: put clip lights out
     POST /api/reconnect   drop the mixer session and load everything again
     GET  /api/debug       link counters, meter levels and the last raw poll reply
 """
@@ -110,6 +111,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/reconnect':
             link.reconnect()
             return self._send(200, {'ok': True})
+        if path == '/api/clips':
+            try:
+                clear = json.loads(raw.decode('utf-8'))['clear']
+                if clear != 'all' and not (isinstance(clear, list) and all(isinstance(key, str) for key in clear)):
+                    raise ValueError('neither "all" nor a list of channels')
+            except (ValueError, TypeError, KeyError, UnicodeDecodeError):
+                return self._send(400, {'error': 'bad request'})
+            # the page's own lights, kept by the bridge: nothing goes to the mixer, so no access is needed
+            return self._send(200, {'ok': True, 'cleared': link.clear_clips(None if clear == 'all' else clear)})
         if path != '/api/set':
             return self._send(404, {'error': 'not found'})
         try:

@@ -14,10 +14,11 @@ in a web browser, for when the official iPad app no longer runs on your iPad.
 > 2-track record strip, the low-cut and high-cut switches, the phantom
 > power switch, the strip lights for phantom power, gate, compressor,
 > limiter, anti-feedback and playback, and the level meters of inputs 1–16
-> and Main, which follow the signal. That is one mixer: mutes, sends, EQ,
-> dynamics and the rest are still to be compared with the mixer's own
-> screen. The meter bars were redrawn in 0.1.9 from what that mixer showed,
-> to light like the mixer's own, and have not been held against it since.
+> and Main, whose bars closely track the ones in QSC's app. That is one
+> mixer: mutes, sends, EQ, dynamics and the rest are still to be compared
+> with the mixer's own screen. New in 0.1.10 and not yet tried on a real
+> mixer: the clip lights, and the panel beside the Main fader with its
+> arrows, FX Mute, Clear Cue and Clear Clip.
 > Until all of that has been, treat a first run as a test, with the
 > amplifiers off. Reports of what happens are very welcome.
 > Details: [What is not known yet](#what-is-not-known-yet).
@@ -121,16 +122,27 @@ It also fits a phone held sideways:
   fader and mute, so it is the same in the main mix and in every aux mix;
   Main's is after its fader and mute. The bars are made like the mixer's own
   meter and light as it does: 48 segments, green up to the meter's 0 mark
-  (the white line), yellow above it, and the whole bar red when the top
-  segment lights, which is clipping. The red stays for three seconds; on
-  the mixer it stays until Clear Clip. The channel's settings page has the
-  level as a number: how far up the meter it is, in percent, which is what
-  the mixer sends (the 0 mark is at 77 %). On a real mixer the meters
-  follow the signal on all sixteen inputs and on Main; the bars as 0.1.9
-  draws them come from that mixer's readings and are still to be held
-  against its screen. What a height on the meter is in decibels is one of
-  the [open points](#what-is-not-known-yet). `--no-meters` leaves the
-  meters out.
+  (the white line), yellow above it, and the whole bar red while the top
+  segment is lit, which is clipping. Small lines beside a bar mark every
+  10 dB from the 0 mark. The channel's settings page has the level as a
+  number, in decibels from the meter's 0 mark: the meter spans 50 dB, as
+  measured on a real mixer, from about -38 to about +11. On that mixer the
+  bars closely track the ones in QSC's app, on all sixteen inputs and on
+  Main. `--no-meters` leaves the meters out.
+* **Clip lights:** above each meter, a light that goes red when the channel
+  clips and stays red until it is cleared: tap the light for one channel,
+  or **Clear clip** for all. The buttons of the bottom bar turn red while a
+  channel they lead to has its light on, so a clip on a channel that is
+  off the screen is not missed. The lights are this remote's own. They are
+  kept by the bridge, so every open page shows the same ones, and clearing
+  them sends nothing to the mixer: the clip indicators on the mixer and in
+  QSC's app are cleared there. New in 0.1.10; what the mixer itself says
+  about clipping is among the [open points](#what-is-not-known-yet).
+* **A panel beside the Main fader** (not on a phone held upright): the
+  fader touched last is the selected one, with a white edge, and **▲** and
+  **▼** move it by 1 dB a tap, or by 0.1 dB with **Fine** on. **FX Mute**
+  is the mixer's FX mute group. **Clear cue** switches off every cue that
+  is on. **Clear clip** puts out the clip lights. New in 0.1.10.
 * **Stays in step with the mixer:** changes made on the mixer's own screen or
   by another device show up within a moment. Several browsers can be open at
   once.
@@ -281,14 +293,15 @@ python3 -m tmremote [--host IP[:PORT]] [--http-port N] [--bind ADDR] [--name NAM
 | `--http-port N`, `--bind ADDR` | Where the web page is served (default port 8080, all interfaces) |
 | `--dump-config FILE` | Save the mixer's settings file, passwords blanked, for troubleshooting |
 | `--no-meters` | No level meters, and nothing asked of the mixer beyond what versions before 0.1.8 asked |
-| `--log FILE` | Write a detailed log. With `--ipad` this is on by default, as `tmremote.log` beside the program. Changes to controls are summed up every two seconds, by control number and final value; what comes from the mixer is given as it came. When the mixer reports a parameter the page does not use, the log has its number, its name in the mixer's settings and its values. While there is signal, a line every 30 seconds has the highest level of each metered channel since the line before |
+| `--log FILE` | Write a detailed log. With `--ipad` this is on by default, as `tmremote.log` beside the program. Changes to controls are summed up every two seconds, by control number and final value; what comes from the mixer is given as it came. When the mixer reports a parameter the page does not use, the log has its number, its name in the mixer's settings and its values. While there is signal, a line every 30 seconds has the highest level of each metered channel since the line before. When the mixer names what has clipped, the log has each change of that list and when the lists stop; a message of a kind the page does not use is noted with its kind, size and numbers, never its text |
 | `-v` | More logging |
 
 `http://<bridge>:8080/api/debug` shows the link's counters and, under
 `meters`, the levels as the mixer sends them (`levels`: places on its meter,
-from 0 to 1), whether inputs 9–16 are asked for, how many of the mixer's replies could not be read, and
-the last reply byte for byte. The same text is in the page's Connection
-panel. It is what to send when a meter looks wrong.
+from 0 to 1), whether inputs 9–16 are asked for, how many of the mixer's replies could not be read,
+the last reply byte for byte, which clip lights are on, and the last list
+of clipped channels the mixer sent. The same text is in the page's
+Connection panel. It is what to send when a meter looks wrong.
 
 ## Things to know
 
@@ -420,10 +433,33 @@ Known so far:
   meter of 48 segments with 47 lit: 37 green ones up to the 0 mark, then
   yellow ones. Lighting the nearest whole number of 48 segments gives 37,
   47 and 48 for the last three readings, and the first is at the step from
-  none to one. Since 0.1.9 the page draws its bars that way and gives the
-  number as percent of the meter. What a height is in decibels is not
-  known. QSC's manual has a well set input moving around the 0 mark, with
-  clipping well above it, so 0.776 is not 2.2 dB below the top.
+  none to one. Since 0.1.9 the page draws its bars that way, and on the
+  iPad those bars closely track the ones in QSC's app.
+* **The meter is linear in decibels: 2 % of its height to a decibel**
+  (0.1.9 on the iPad, the mixer's Main fader held against Main's number on
+  the page). The fader at +10, +5, 0, -10, -20 and -30 put the level at
+  96.6, 86.8, 76.6, 56.6, 36.6 and 16.6 % of the meter, and at -40 at
+  nothing. That is a straight line, 20 % for every 10 dB, so the whole
+  meter spans 50 dB, from about 38.5 below its 0 mark to about 11.5 above.
+  Since 0.1.10 the page gives levels in decibels from the 0 mark. Where
+  exactly the 0 mark sits is known to about half a decibel: an earlier
+  reading had it at 77.6 %, this one at 76.6, and the 37th of 48 segments
+  ends at 77.1.
+* **The mixer says by itself what has clipped** (the log of 0.1.9 on the
+  iPad, input 1 driven into clipping). Besides its answers to the polls,
+  the mixer sent messages of the same kind that no poll had asked for,
+  numbered `0x99999999`, about 80 ms apart. Each is a list of four-byte
+  entries, and input 1 is in it the way a poll names it, with `ff` in
+  front. The other entries, with a 2 in third place, have not been worked
+  out; Main did not clip. Since 0.1.10 an input named there gets its clip
+  light, which catches a clip that falls between two looks at the levels.
+  That log ended too early to show whether the mixer goes on naming a
+  channel until Clear Clip is pressed, and what Clear Clip itself sends:
+  0.1.9 wrote down only the first five such messages. 0.1.10 logs every
+  change of the list, when the lists stop, and messages of kinds the page
+  does not use (never their text). One more message with no poll behind
+  it, numbered `0xaaaaaaaa` and all zeroes, comes at the start of a
+  session. See [the protocol notes](docs/protocol.md).
 * **`--dump-config` left one device name in the file:** the name of the
   device that last used the mixer's analyser, which sits outside the blocks
   that were blanked. The passwords, network names and serial number were all
@@ -458,9 +494,11 @@ Open points, roughly in order of how much they matter:
 | "Filter on" was checked on the real mixer without a note of which channels. It is the same parameter by name on inputs, outputs, FX returns and 2-track playback, so one of each kind would settle it | On an aux output, an FX return and 2-Trk PB: tap a channel's name, then **EQ**, switch "Filter on" in the "Low cut" card and watch the Low Cut button on the mixer's EQ screen, and the other way round |
 | FX returns: the settings file stores Width 0 for all four, where the stereo inputs store 100 | See what the mixer shows for an FX return, and what the page's Width slider does there |
 | Does the mixer echo a change back to the device that sent it, and pass it on to other devices unchanged? | Watch the Connection panel while moving things |
-| Meters (0.1.9): does a bar light the same segments as the mixer's own meter? | With a steady signal, hold a bar against the mixer's meter for that channel: when the first segment lights, at the 0 mark, at the last yellow segment and when it clips |
-| Meters: what is a height on the mixer's meter in decibels? The mixer sends a place on its meter, and the only mark on that meter is 0 | Play a steady tone and set things so that the mixer's Main meter stands at its 0 mark with the main fader at 0 dB. Then set the main fader to -5, -10, -20 and -40 on the mixer and note Main's number on the page each time (tap Main's name: it is above the fader, in percent) |
-| Meters: the mixer keeps a clipped meter red until Clear Clip, the page for three seconds. Does the mixer report that state? | With the remote running, make an input clip, then press Clear Clip on the mixer, and send `tmremote.log`: it has every parameter the mixer reported |
+| Clip lights (0.1.10): do they come on when the mixer's own clip indicators do, and for the same channels? | Make an input clip and compare the page with the mixer and with QSC's app |
+| Does the mixer go on naming a clipped channel until Clear Clip is pressed, and what does it send when Clear Clip is pressed? Until that is known, the page's Clear clip clears the page's lights only | With the amplifiers off and 0.1.10 running: make one input clip for a couple of seconds, take the signal away, wait ten seconds, press Clear Clip on the mixer, wait ten seconds, stop the remote, and send `tmremote.log` |
+| After Clear clip on the page, does a light come back by itself although nothing clips? | Watch for it after the test above, before pressing Clear Clip on the mixer. It would mean the mixer names a channel again and again |
+| The panel beside the Main fader (0.1.10) has not been tried on a real mixer: do ▲ and ▼ move the selected fader by 1 dB, and by 0.1 dB with Fine, as the mixer shows it? Does FX Mute follow the mixer's FX mute both ways? Does Clear cue switch off the cues the mixer shows? | With the amplifiers off, try each against the mixer's own screen |
+| What do the entries of the mixer's clip list name that are not inputs (a 2 in third place)? | A log of an aux or Main clipping, made the same way |
 | Meters: the reply with nothing in it, seen with input 5 at full level under 0.1.7 and not under 0.1.8 | If a meter ever stops or looks wrong: the `meters` part of the Connection panel, or `tmremote.log` |
 | Meters for the aux outputs, stereo inputs, playback and FX returns | Not known how the mixer is asked for them. The official app sends one more request that nobody has decoded; a capture of the app with its meter screens open would help |
 | Things the page only shows or leaves out (the playback source, compressor mode, EQ band type, record arm) | Since 0.1.5 the log records what the mixer reports for every parameter, used by the page or not, as it came. So: do the thing on the mixer's own screen or in QSC's app with the remote running, and send `tmremote.log`. Phantom power went this way: first the light was seen to follow, then the switch was added, and the switch works |

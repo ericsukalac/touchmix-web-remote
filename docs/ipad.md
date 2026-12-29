@@ -55,7 +55,10 @@ After a moment the screen should turn into a mixer with faders:
 
 Try it out. Nothing here reaches a real mixer. The thin bars beside the
 faders are level meters; in this pretend mixer a pretend band is playing, so
-they move.
+they move. Now and then the pretend drummer hits the snare too hard: the
+small light above its meter turns red and stays red, and so does the "1–8"
+button at the bottom. Tap the light, or **Clear clip** at the right, to put
+it out.
 
 * Drag a fader up and down. Swipe sideways over the faders to see more
   channels.
@@ -163,18 +166,30 @@ could set a level nobody intended.
    way. As on the mixer itself: mute the channel before switching phantom
    power, and do not switch it on for a ribbon microphone or for anything
    that is not meant to get 48 V.
-8. **Look at the meters** (version 0.1.9 or newer). Each of inputs 1 to 16
-   has a thin bar beside its fader. It shows the signal coming into that
-   input, whatever its fader and mute are doing. Main has two, left and
-   right. A bar is made like the mixer's own meter: green up to the white
-   line, which is the meter's 0 mark, yellow above it, and red all the way
-   when the channel clips. The red stays for three seconds; the mixer's
-   stays until Clear Clip. Tap a channel's name and the level is there as a
-   number above the fader: how far up the meter it is, in percent, with the
-   0 mark at 77. Say what you see: whether a bar lights the same segments
-   as the mixer's own meter for that channel. If the meters cause any
-   trouble, add `--no-meters` to the command and the remote behaves as it
-   did before they came.
+8. **Look at the meters.** Each of inputs 1 to 16 has a thin bar beside
+   its fader. It shows the signal coming into that input, whatever its
+   fader and mute are doing. Main has two, left and right. A bar is made
+   like the mixer's own meter: green up to the white line, which is the
+   meter's 0 mark, yellow above it, and red all the way while the channel
+   clips. The small lines beside a bar are 10 dB apart. Tap a channel's
+   name and the level is there as a number above the fader, in decibels
+   from the 0 mark. If the meters cause any trouble, add `--no-meters` to
+   the command and the remote behaves as it did before they came.
+9. **Make a channel clip** (version 0.1.10 or newer, amplifiers off). The
+   small light above its meter turns red and stays red after the signal
+   is gone, and the button for that group of channels at the bottom turns
+   red too. Tap the light to put it out, or **Clear clip** at the right
+   for all of them. This clears the lights on this page only: the clip
+   indicators on the mixer and in QSC's app are cleared there, as before.
+   Say what you see: whether the light comes on when the mixer's own does,
+   and whether it ever comes back by itself after you cleared it.
+10. **Try the panel at the right of the Main fader** (version 0.1.10 or
+    newer, amplifiers off). Touch a fader: its cap gets a white edge and
+    its name appears at the top of the panel. **▲** and **▼** now move
+    that fader by 1 dB a tap, or by 0.1 dB with **Fine** on. **FX Mute**
+    mutes the effects, like the FX mute on the mixer. **Clear cue**
+    switches off every cue that is on. Compare each with the mixer's own
+    screen.
 
 ## While mixing
 

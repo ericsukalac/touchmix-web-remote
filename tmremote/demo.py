@@ -200,7 +200,8 @@ SETTINGS = '''<?xml version="1.0" encoding="UTF-8"?>
 
 class DemoMixer:
     """access: 'all', 'none' or 'aux1' (a monitor-mix-only device).
-    lively: a band is playing, so the meters move.
+    lively: a band is playing, so the meters move, and now and then the
+    snare is hit hard enough to clip.
     meters: which inputs it reports levels for; a real TouchMix-16 does for
     all sixteen."""
 
@@ -367,6 +368,16 @@ class DemoMixer:
             except OSError:
                 pass
 
+    def name_clipped(self, entries):
+        """Send every client a clip notice with these entries, as a real
+        mixer does of its own accord: (0xff, k, 1, 0) names input k+1."""
+        msg = P.clip_notice(entries)
+        for c in list(self.clients):
+            try:
+                c.sendall(msg)
+            except OSError:
+                pass
+
     def close(self):
         """Stop listening, drop every client, and wait for the threads."""
         self._closed = True
@@ -404,12 +415,16 @@ class DemoMixer:
         path = ('/usr/share/ds2i/%s/' % folder).encode('ascii') + fname
         return out + P.frame(P.FILE, struct.pack('<IH', P.FILE_END, len(path)) + path + b'\0' * 6)
 
+    CLIPS = 2                # the input that clips now and then while the band plays: the snare
+    CLIP_EVERY = 40.0        # seconds from one such clip to the next,
+    CLIP_FIRST = 12.0        # the first this long after the start,
+    CLIP_LASTS = 0.6         # and each for this long
+
     @staticmethod
     def _meter(db):
         """Where a signal `db` decibels from the meter's 0 mark stands on the
-        meter. The simulator's own scale, 2 dB to a segment: what a real
-        mixer's meter makes of decibels is not known."""
-        return min(1.0, max(0.0, (P.METER_ZERO + db / 2) / P.METER_SEGMENTS))
+        meter: the scale measured on a real mixer, 2 % of the meter to a decibel."""
+        return P.meter_place(db)
 
     def level(self, source):
         """What a meter reads, as a place on the meter from 0 to 1: an input's
@@ -430,6 +445,8 @@ class DemoMixer:
                          for side in (0, 1))
         if not 1 <= source <= len(INPUT_NAMES) or not INPUT_NAMES[source - 1]:
             return 0.0                   # nothing is plugged in there
+        if source == self.CLIPS and (t - self.CLIP_FIRST) % self.CLIP_EVERY < self.CLIP_LASTS and t >= self.CLIP_FIRST:
+            return 1.0
         beat = math.sin(t * (1.7 + 0.31 * (source % 5)) + source) * math.sin(t * 5.3 + 2.2 * source)
         return self._meter(-9 - 1.5 * (source % 4) + 13 * beat)
 
@@ -440,7 +457,12 @@ class DemoMixer:
         if any(n is not None and n not in self.metered for n in inputs):
             return None                  # asked for something this mixer does not answer
         levels = list(self.level('main')) + [self.level(n) if n is not None else 0.0 for n in inputs]
-        return P.frame(P.POLL_RESP, struct.pack('<IH%df' % len(levels), seq, 4 * len(levels), *levels))
+        reply = P.frame(P.POLL_RESP, struct.pack('<IH%df' % len(levels), seq, 4 * len(levels), *levels))
+        clipping = [n for n, level in zip(inputs, levels[P.METER_FIXED:]) if n is not None and P.meter_clips(level)]
+        if clipping:
+            # a real mixer names what clips in a message of its own, about as often as this
+            reply += P.clip_notice([(0xFF, n - 1, 1, 0) for n in clipping])
+        return reply
 
     def _serve(self, conn):
         splitter = P.Splitter()

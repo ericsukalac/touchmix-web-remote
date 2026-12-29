@@ -14,7 +14,10 @@
     values: {},         // param id -> 0..1
     metered: {},        // channel key -> number of meter bars, for the channels that have a meter
     meters: {},         // channel key -> level, 0 to 1 on the mixer's meter (Main: [left, right]); not there: none
-    meter: { segments: 48, zero: 37 },   // the mixer's meter: its segments, and how many end at its 0 mark
+    meter: { segments: 48, zero: 37, db: 50 },   // the mixer's meter: its segments, how many end at its 0 mark, the dB it spans
+    clips: {},          // channel key -> true while its clip light is on
+    sel: null,          // the fader the arrows of the side panel move: {id, label}
+    fine: false,        // those arrows move it by 0.1 dB instead of 1 dB
     status: null,       // mixer link state, from the bridge
     bridge: false,      // is the event stream to the bridge up
     mix: 'main',
@@ -24,6 +27,9 @@
   var held = {};        // param id -> number of fingers on it
   var binds = {};       // param id -> [{g: group, fn: update}]
   var meterBinds = {};  // channel key -> [{g: group, fn: update}]
+  var clipBinds = {};   // channel key -> [{g: group, fn: update}]
+  var faderNodes = [];  // every fader on the page: {g: group, id: param id, node: element}
+  var bankKeys = [];    // every button of the bottom bar: {b: button, keys: the channels it leads to}
 
   function $(id) { return document.getElementById(id); }
 
@@ -87,12 +93,13 @@
   }
 
   function unbind(group) {
-    [binds, meterBinds].forEach(function (all) {
+    [binds, meterBinds, clipBinds].forEach(function (all) {
       Object.keys(all).forEach(function (id) {
         all[id] = all[id].filter(function (b) { return b.g !== group; });
         if (!all[id].length) delete all[id];
       });
     });
+    faderNodes = faderNodes.filter(function (f) { return f.g !== group; });
   }
 
   // ------------------------------------------------------------ meters
@@ -101,8 +108,10 @@
    * nothing lit, 1 with all of it. QSC's meter is made of segments and lights
    * the nearest whole number of them: green ones up to its 0 mark, yellow ones
    * above, and a last one that means clipping and turns the whole meter red.
-   * The bars here do the same, so that a bar and the mixer's meter agree. */
-  var CLIP_HOLD = 3000;   // ms a bar stays red after clipping; the mixer's stays red until Clear Clip
+   * The bars here do the same, so that a bar and the mixer's meter agree: a
+   * bar is red for as long as the signal clips and no longer. What stays on
+   * after a clip is the clip light above the bar. */
+  var MARKS = [10, -10, -20, -30];    // dB from the meter's 0 mark that get a small line beside the bar
 
   function levelsOf(key) {
     var v = S.meters[key];
@@ -129,20 +138,15 @@
   }
 
   function showBar(bar, level) {
-    var n = S.meter.segments, lit = segmentsLit(level), now = Date.now();
-    if (lit >= n || bar.lit >= n) bar.clipped = now;      // clipping now, or until now
-    bar.lit = lit;
+    var n = S.meter.segments, lit = segmentsLit(level);
     bar.style.setProperty('--m', (lit / n).toFixed(4));
-    var red = bar.clipped != null && now - bar.clipped < CLIP_HOLD;
-    bar.classList.toggle('clip', red);
-    if (red && !bar.clipTimer) {
-      // Looked at again when the hold is over: a level that stays where it is sends no news.
-      bar.clipTimer = setTimeout(function () {
-        bar.clipTimer = null;
-        if (document.body.contains(bar)) showBar(bar, bar.lit / n);
-      }, bar.clipped + CLIP_HOLD - now + 20);
-    }
+    bar.classList.toggle('clip', lit >= n);
   }
+
+  /* The meter spans S.meter.db decibels, so much to a decibel everywhere;
+   * its 0 mark is where the green segments end. */
+  function meterZero() { return S.meter.zero / S.meter.segments; }
+  function meterSpan() { return S.meter.db > 0 ? S.meter.db : 50; }
 
   /* The bars beside a fader: one, or two for left and right. */
   function buildMeter(group, key) {
@@ -157,6 +161,13 @@
       bars.push(bar);
     }
     meter.appendChild(el('div', 'zero'));
+    MARKS.forEach(function (db) {
+      var place = meterZero() + db / meterSpan();
+      if (place <= 0 || place >= 1) return;
+      var mark = el('div', 'mark');
+      mark.style.bottom = (100 * place).toFixed(3) + '%';
+      meter.appendChild(mark);
+    });
     bindMeter(group, key, function (levels) {
       bars.forEach(function (bar, n) {
         showBar(bar, levels.length ? levels[Math.min(n, levels.length - 1)] : 0);
@@ -166,15 +177,74 @@
   }
 
   /* The same levels as numbers, for the strip of the channel that is open:
-   * percent of the meter's height, which is what the mixer sends. */
+   * decibels from the meter's 0 mark. Below the meter's first segment there
+   * is nothing to tell, and at its last one only that it clips. */
+  function levelText(v) {
+    if (!(v > 0)) return '-\u221e';
+    if (segmentsLit(v) >= S.meter.segments) return 'clip';
+    return signed((v - meterZero()) * meterSpan(), 1);
+  }
+
   function buildLevelText(group, key) {
     var out = el('div', 'level');
     bindMeter(group, key, function (levels) {
-      out.textContent = (levels.length ? levels : [0]).map(function (v) {
-        return (100 * Math.max(0, Math.min(1, v))).toFixed(1);
-      }).join(' / ') + ' %';
+      var parts = (levels.length ? levels : [0]).map(levelText);
+      var clipOnly = parts.every(function (t) { return t === 'clip'; });
+      out.textContent = parts.join(' / ') + (clipOnly ? '' : ' dB');
     });
     return out;
+  }
+
+  // ------------------------------------------------------------ clip lights
+
+  /* A clip light goes on when its channel clips and stays on until it is
+   * cleared: tap it, or tap Clear clip for all of them. The bridge keeps them,
+   * so every page shows the same ones. They are the page's own: the mixer's
+   * clip lights are cleared on the mixer. */
+  function bindClip(group, key, fn) {
+    (clipBinds[key] = clipBinds[key] || []).push({ g: group, fn: fn });
+    fn(!!S.clips[key]);
+  }
+
+  function setClips(keys) {
+    var on = {};
+    (keys || []).forEach(function (key) { on[key] = true; });
+    S.clips = on;
+    Object.keys(clipBinds).forEach(function (key) {
+      clipBinds[key].forEach(function (b) { b.fn(!!on[key]); });
+    });
+    showBankClips();
+  }
+
+  function anyClip() { return Object.keys(S.clips).length > 0; }
+
+  /* keys: the channels to clear, or nothing for all of them. */
+  function clearClips(keys) {
+    setClips(Object.keys(S.clips).filter(function (key) { return keys && keys.indexOf(key) < 0; }));
+    fetch('api/clips', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clear: keys || 'all' })
+    }).then(function (r) { if (!r.ok) resync(); }, resync);     // not cleared after all: show what is the case
+  }
+
+  function buildClipLamp(group, key) {
+    var lamp = el('button', 'cliplamp');
+    lamp.type = 'button';
+    lamp.setAttribute('aria-label', 'Clip light');
+    lamp.appendChild(el('span'));
+    bindClip(group, key, function (on) { lamp.classList.toggle('on', on); });
+    lamp.addEventListener('pointerdown', function (e) { e.stopPropagation(); });   // not the start of a fader move
+    lamp.addEventListener('click', function () { if (S.clips[key]) clearClips([key]); });
+    return lamp;
+  }
+
+  /* A button of the bottom bar turns red while a channel it leads to has
+   * its clip light on, as the small faders at the top of QSC's app do. */
+  function showBankClips() {
+    bankKeys.forEach(function (bank) {
+      bank.b.classList.toggle('clip', bank.keys.some(function (key) { return S.clips[key]; }));
+    });
   }
 
   function apply(id, v) {
@@ -299,7 +369,7 @@
 
   var TICKS = [10, 5, 0, -5, -10, -20, -30, -40];
 
-  function buildFader(group, id, onValue, meterKey) {
+  function buildFader(group, id, onValue, meterKey, label) {
     var f = el('div', 'fader');
     TICKS.forEach(function (db) {
       var t = el('div', 'tick' + (db === 0 ? ' zero' : '') + (db === 5 || db === -5 || db === -30 ? ' minor' : ''));
@@ -308,7 +378,10 @@
       f.appendChild(t);
     });
     f.appendChild(el('div', 'rail'));
-    if (meterKey && S.metered[meterKey]) f.appendChild(buildMeter(group, meterKey));
+    if (meterKey && S.metered[meterKey]) {
+      f.appendChild(buildMeter(group, meterKey));
+      f.appendChild(buildClipLamp(group, meterKey));
+    }
     var cap = el('div', 'cap');
     f.appendChild(cap);
     bind(group, id, function (v) {
@@ -316,7 +389,109 @@
       if (onValue) onValue(v);
     });
     attachDrag(f, id, true, function () { return f.clientHeight - cap.offsetHeight; });
+    faderNodes.push({ g: group, id: id, node: f });
+    f.addEventListener('pointerdown', function () { selectFader(id, label || ''); });
+    if (S.sel && S.sel.id === id) f.classList.add('sel');
     return f;
+  }
+
+  // ------------------------------------------------------------ side panel
+
+  /* The fader that was touched last is the selected one: the arrows of the
+   * side panel move it by 1 dB a tap, or by 0.1 dB with Fine on. */
+  function selectFader(id, label) {
+    if (S.sel && S.sel.id === id) return;
+    S.sel = { id: id, label: label };
+    showSelected();
+  }
+
+  function showSelected() {
+    if (S.sel && !faderNodes.some(function (f) { return f.id === S.sel.id; })) S.sel = null;   // gone from the page
+    faderNodes.forEach(function (f) { f.node.classList.toggle('sel', !!S.sel && f.id === S.sel.id); });
+    unbind('sel');
+    var name = $('sideName'), value = $('sideValue');
+    if (!name) return;
+    name.textContent = S.sel ? S.sel.label : 'Touch a';
+    value.textContent = S.sel ? '' : 'fader';
+    $('side').classList.toggle('nosel', !S.sel);
+    if (S.sel) {
+      var curve = curveOf(S.sel.id);
+      bind('sel', S.sel.id, function (v) { value.textContent = fmt(curve, v); });
+    }
+  }
+
+  function nudgeSelected(sign) {
+    if (!S.sel || locked()) return;
+    var id = S.sel.id, c = curveOf(id);
+    if (!c || c.k !== 'fader') return;
+    var db = fromNorm(c, val(id)) + sign * (S.fine ? 0.1 : 1);
+    db = Math.round(10 * Math.min(c.hi, Math.max(c.lo, db))) / 10;     // on tenths, as the strips show it
+    send(id, clamp(Math.pow((db - c.lo) / (c.hi - c.lo), 1 / 0.69)));
+  }
+
+  function cueIds() {
+    var ids = [];
+    S.layout.channels.forEach(function (ch) { if (ch.strip && ch.strip.s != null) ids.push(ch.strip.s); });
+    return ids;
+  }
+
+  function sideButton(cls, label, onClick) {
+    var b = el('button', cls, label);
+    b.type = 'button';
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  function renderSide() {
+    var box = $('side');
+    unbind('side');
+    box.textContent = '';
+
+    var sel = el('div', 'selname');
+    var name = el('span', 'nm'), value = el('span', 'val');
+    name.id = 'sideName';
+    value.id = 'sideValue';
+    sel.appendChild(name);
+    sel.appendChild(value);
+    box.appendChild(sel);
+    var up = sideButton('arrow', '\u25b2', function () { nudgeSelected(1); });
+    var down = sideButton('arrow', '\u25bc', function () { nudgeSelected(-1); });
+    up.setAttribute('aria-label', 'Selected fader up');
+    down.setAttribute('aria-label', 'Selected fader down');
+    box.appendChild(up);
+    box.appendChild(down);
+    var fine = sideButton('fine' + (S.fine ? ' on' : ''), 'FINE', function () {
+      S.fine = !S.fine;
+      fine.classList.toggle('on', S.fine);
+    });
+    box.appendChild(fine);
+
+    box.appendChild(el('div', 'space'));
+
+    var fx = chan('mgfx');
+    if (fx && fx.strip.m != null) box.appendChild(toggleButton('side', fx.strip.m, 'fx', 'FX MUTE'));
+
+    var cues = cueIds();
+    if (cues.length) {
+      var cue = sideButton('cue', 'CLEAR CUE', function () {
+        cues.forEach(function (id) { if (val(id) >= 0.5) send(id, 0); });
+      });
+      cues.forEach(function (id) {
+        bind('side', id, function () {
+          cue.classList.toggle('on', cues.some(function (other) { return val(other) >= 0.5; }));
+        });
+      });
+      box.appendChild(cue);
+    }
+
+    if (Object.keys(S.metered).length) {
+      var clip = sideButton('clip', 'CLEAR CLIP', function () { if (anyClip()) clearClips(); });
+      Object.keys(S.metered).forEach(function (key) {
+        bindClip('side', key, function () { clip.classList.toggle('on', anyClip()); });
+      });
+      box.appendChild(clip);
+    }
+    showSelected();
   }
 
   // ------------------------------------------------------------ strips
@@ -400,7 +575,8 @@
       var db = el('div', 'db');
       var fc = curveOf(ids.f);
       if (opts.level && S.metered[ch.key]) strip.appendChild(buildLevelText(group, ch.key));
-      strip.appendChild(buildFader(group, ids.f, function (v) { db.textContent = fmt(fc, v); }, ch.key));
+      strip.appendChild(buildFader(group, ids.f, function (v) { db.textContent = fmt(fc, v); }, ch.key,
+                                   (ch.group === 'in' ? 'In ' : '') + ch.label));
       strip.appendChild(db);
     }
     return strip;
@@ -466,6 +642,7 @@
     renderMixes();
     renderStrips();
     renderMaster();
+    showSelected();
     var sel = $('mixes').querySelector('.sel');
     if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
@@ -473,6 +650,7 @@
   function renderBanks() {
     var bar = $('banks');
     bar.textContent = '';
+    bankKeys = [];
     var strips = $('strips').querySelectorAll('.strip');
     var titles = {};
     S.layout.groups.forEach(function (g) { titles[g.key] = g.title; });
@@ -490,8 +668,14 @@
       } else if (seen[g] === 1) {
         label = titles[g] || g;
       }
-      if (label) bar.appendChild(bankButton(label, s));
+      if (label) {
+        var b = bankButton(label, s);
+        bar.appendChild(b);
+        bankKeys.push({ b: b, keys: [] });
+      }
+      if (bankKeys.length) bankKeys[bankKeys.length - 1].keys.push(s.dataset.key);
     }
+    showBankClips();
   }
 
   function bankButton(label, strip) {
@@ -518,6 +702,7 @@
     S.detail = null;
     unbind('detail');
     $('detail').hidden = true;
+    showSelected();
   }
 
   function renderDetail() {
@@ -780,6 +965,7 @@
     renderStrips();
     renderMaster();
     if (S.detail) renderDetail();
+    renderSide();
   }
 
   function onInit(d) {
@@ -791,9 +977,11 @@
       S.layout = d.layout;
       S.values = d.values || {};
       held = {};
+      setClips(d.clips);
       render();
     } else {
       setMeters(S.meters);              // the strips stay as they are, their meters do not
+      setClips(d.clips);
     }
     updateStatus();
   }
@@ -823,6 +1011,7 @@
     es.addEventListener('set', function (e) { seen(); onSet(JSON.parse(e.data)); });
     es.addEventListener('status', function (e) { seen(); S.status = JSON.parse(e.data); updateStatus(); });
     es.addEventListener('meters', function (e) { seen(); setMeters(JSON.parse(e.data)); });
+    es.addEventListener('clips', function (e) { seen(); setClips(JSON.parse(e.data)); });
     es.addEventListener('ping', seen);
   }
 

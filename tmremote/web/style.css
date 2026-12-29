@@ -152,6 +152,51 @@ body.conn-warn #status .dot { background: var(--cue); }
   background: #0c0e11;
 }
 
+/* To the right of the master strip: the arrows that move the fader touched
+   last, and what clears things. Not on a screen as narrow as a phone held
+   upright, where it would cost a strip. */
+#side {
+  flex: none;
+  width: 68px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 6px 6px 0;
+  background: #0c0e11;
+}
+#side .selname {
+  flex: none;
+  height: 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  line-height: 1.15;
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+#side .selname .val { font-size: 13px; color: var(--text); font-variant-numeric: tabular-nums; }
+#side.nosel .selname .val { font-size: 11px; color: var(--dim); }
+#side button {
+  flex: none;
+  height: 44px;
+  padding: 0 3px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  line-height: 1.2;
+  color: var(--dim);
+}
+#side .arrow { height: 50px; font-size: 17px; color: var(--text); }
+#side.nosel .arrow { opacity: .4; }
+#side .space { flex: 1; min-height: 0; }
+#side .fine.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+#side .fx.on { background: var(--mute); border-color: var(--mute); color: #fff; }
+#side .cue.on { background: var(--cue); border-color: var(--cue); color: #201400; }
+#side .clip.on { background: var(--mute); border-color: var(--mute); color: #fff; }
+
 .gap { flex: none; width: 10px; }
 
 .strip {
@@ -298,13 +343,14 @@ body.mix-aux #strips .strip, body.mix-fx #strips .strip {
 body.mix-aux #strips .fader .cap, body.mix-fx #strips .fader .cap {
   background: linear-gradient(color-mix(in srgb, var(--accent) 55%, #fff), var(--accent) 46%, #10151c 48%, #10151c 52%, var(--accent) 54%, color-mix(in srgb, var(--accent) 70%, #000));
 }
+.fader.sel .cap { box-shadow: 0 0 0 2px var(--text), 0 3px 8px rgba(0,0,0,.6); }      /* the one the side panel's arrows move */
 .fader.drag .cap { box-shadow: 0 0 0 3px rgba(255,255,255,.35), 0 3px 8px rgba(0,0,0,.6); }
 
 /* The level meter at the right of a fader, made like the mixer's own: --n
    segments, green up to the 0 mark at --z, yellow above it. Each bar is the
    whole meter in colour; .dark covers the segments that are not lit, and
    .bar::after draws the gaps between segments. A bar that clips is red all
-   the way, as on the mixer. */
+   the way for as long as it clips, as on the mixer. */
 .fader .meter {
   position: absolute;
   top: calc(var(--cap-h) / 2);
@@ -347,6 +393,39 @@ body.mix-aux #strips .fader .cap, body.mix-fx #strips .fader .cap {
   background: var(--text);
   opacity: .85;
 }
+/* Every 10 dB from the 0 mark, a small line at the left of the bar. */
+.meter .mark {
+  position: absolute;
+  left: -4px;
+  width: 3px;
+  height: 1px;
+  background: var(--dim);
+}
+/* The clip light above the meter: on from a clip until it is cleared. Tapping
+   it clears it, so it takes touches only while it is on. */
+.fader .cliplamp {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  width: 24px;
+  height: calc(var(--cap-h) / 2 - 3px);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  pointer-events: none;
+}
+.fader .cliplamp span {
+  position: absolute;
+  top: 6px;
+  right: 3px;
+  width: 15px;
+  height: 9px;
+  border-radius: 2px;
+  background: #07090b;
+  box-shadow: 0 0 0 1px var(--line);
+}
+.fader .cliplamp.on { pointer-events: auto; cursor: pointer; }
+.fader .cliplamp.on span { background: var(--mute); box-shadow: 0 0 0 1px var(--mute), 0 0 7px 1px rgba(229,72,77,.85); }
 .strip .level {
   flex: none;
   height: 16px;
@@ -369,6 +448,7 @@ body.mix-aux #strips .fader .cap, body.mix-fx #strips .fader .cap {
 
 body.locked .fader, body.locked .hs, body.locked .vs, body.locked .pan .track { opacity: .45; }
 body.locked .strip .btn, body.locked .toggle, body.locked .nudge { opacity: .55; }
+body.locked #side .arrow, body.locked #side .fine, body.locked #side .fx, body.locked #side .cue { opacity: .45; }
 
 /* ---------------------------------------------------------------- banks */
 
@@ -384,6 +464,7 @@ body.locked .strip .btn, body.locked .toggle, body.locked .nudge { opacity: .55;
 }
 #banks::-webkit-scrollbar { display: none; }
 #banks button { flex: 1 0 auto; min-width: 74px; padding: 0 12px; color: var(--dim); font-weight: 600; }
+#banks button.clip { color: #fff; background: var(--mute); border-color: var(--mute); }     /* a clip light is on there */
 
 /* ---------------------------------------------------------------- detail */
 
@@ -544,10 +625,16 @@ body.locked .strip .btn, body.locked .toggle, body.locked .nudge { opacity: .55;
   .strip .pan, .strip .lights { display: none; }
   .fader { min-height: 80px; }
   .fader .tick.minor { display: none; }
+  #side { gap: 3px; padding: 3px 4px 3px 0; }
+  #side .selname { height: 28px; }
+  #side button { height: 30px; }
+  #side .arrow { height: 34px; font-size: 14px; }
 }
 @media (max-width: 560px) {
   :root { --strip-w: 60px; }
   #status { max-width: 40vw; padding: 0 8px; }
+  #side { display: none; }
+  .fader.sel .cap { box-shadow: 0 3px 8px rgba(0,0,0,.6); }
   #detailStrip { display: none; }
   #detailTitle { max-width: 34vw; }
   .cards { grid-template-columns: 1fr; }

@@ -60,6 +60,33 @@ METER_FIXED = 2               # every reply starts with Main L and Main R
 METER_SEGMENTS = 48
 METER_ZERO = 37               # segments up to the meter's 0 mark
 
+# The whole meter spans 50 dB: one decibel is 2 % of its height. Measured on a
+# real TouchMix-16 with the Main fader as the ruler (Main's meter comes after
+# it). A steady tone that stood at 76.6 % of the meter with the fader at 0 dB
+# stood at 96.6 % at +10, 56.6 % at -10, 36.6 % at -20 and 16.6 % at -30, and
+# was off the meter at -40. So a level is so many decibels from the meter's 0
+# mark. What that mark is in dBFS or dBu is not known, and where exactly it
+# lies is known to about half a decibel: a tone set "on 0" by eye read 77.6 %
+# one day and 76.6 % the next, either side of 37 segments (77.1 %).
+METER_DB = 50.0
+
+# The mixer also sends 7.1 messages that no poll asked for. A real TouchMix-16
+# sent these, numbered 0x99999999, in the quarter of a second in which its
+# input 1 began to clip (the log of 0.1.9):
+#
+#     99999999 0800 ff000100 ff010200
+#     99999999 1000 ff000100 ff000200 ff010200 ff020200      three times, 80 ms apart
+#
+# Each entry is shaped like a meter request's, with 0xff in front, so
+# (0xff, k, 1, 0) is read as "input k+1 has clipped". Not known: what the
+# entries with a 2 in third place name (outputs, perhaps), whether the mixer
+# goes on sending the list for as long as its own clip light is on, and what
+# it sends when Clear Clip is pressed. The same session began with one message
+# numbered 0xaaaaaaaa that held 112 zero bytes; what that is, is not known
+# either.
+CLIP_NOTICE = 0x99999999
+OTHER_NOTICE = 0xAAAAAAAA
+
 
 def meter_request(inputs):
     """Poll body asking for the levels of these inputs (numbered from 1)."""
@@ -183,6 +210,58 @@ def parse_poll_reply(payload):
 def meter_level(level):
     """A level as the page gets it: to a thousandth of the meter, 0.0 for none."""
     return round(level, 3) if level > 0 else 0.0
+
+
+def meter_clips(level):
+    """True when the meter lights its last segment at this level: clipping."""
+    return level > 0 and int(level * METER_SEGMENTS + 0.5) >= METER_SEGMENTS
+
+
+def meter_db(level):
+    """A level in decibels from the meter's 0 mark (see METER_DB)."""
+    return (level - METER_ZERO / METER_SEGMENTS) * METER_DB
+
+
+def meter_place(db):
+    """Where a signal `db` decibels from the meter's 0 mark stands on the meter."""
+    return min(1.0, max(0.0, METER_ZERO / METER_SEGMENTS + db / METER_DB))
+
+
+def parse_clip_notice(payload):
+    """The entries of a 7.1 message numbered CLIP_NOTICE, each as four
+    numbers, or None when the message is not one.
+
+        u32 0x99999999, u16 n_bytes, u8 entry[n_bytes / 4][4]"""
+    if len(payload) < 6:
+        return None
+    seq, size = struct.unpack_from('<IH', payload)
+    if seq != CLIP_NOTICE or size != len(payload) - 6 or size % 4:
+        return None
+    return [tuple(payload[at:at + 4]) for at in range(6, len(payload), 4)]
+
+
+def clipped_input(entry):
+    """The input (numbered from 1) that an entry of a clip notice names, or
+    None when it names something else."""
+    a, k, b, c = entry
+    return k + 1 if (a, b, c) == (0xFF, 1, 0) and k < METER_INPUTS else None
+
+
+def clip_notice(entries):
+    """A clip notice, as the simulated mixer sends it."""
+    body = b''.join(bytes(entry) for entry in entries)
+    return frame(POLL_RESP, struct.pack('<IH', CLIP_NOTICE, len(body)) + body)
+
+
+def parse_action(payload):
+    """The numbers of an action message (8.3 in Touchmix-Revive's notes, which
+    have the mixer use it for alerts, access rights and "clear clips"):
+    (code, value, number, length of the text that follows).
+
+        u16 code, f32 value, u32 number, u16 text_len, text"""
+    if len(payload) < 12:
+        raise ProtocolError('short action')
+    return struct.unpack_from('<HfIH', payload)
 
 
 def parse_file_chunk(payload):
