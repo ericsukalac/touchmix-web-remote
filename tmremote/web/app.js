@@ -16,8 +16,9 @@
     meters: {},         // channel key -> level, 0 to 1 on the mixer's meter (Main: [left, right]); not there: none
     meter: { segments: 48, zero: 37, db: 50 },   // the mixer's meter: its segments, how many end at its 0 mark, the dB it spans
     clips: {},          // channel key -> true while its clip light is on
-    sel: null,          // the fader the arrows of the side panel move: {id, label}
-    fine: false,        // those arrows move it by 0.1 dB instead of 1 dB
+    view: false,        // the bridge wants to know which strips are on the screen (--more-meters)
+    sel: null,          // the fader or pan slider the arrows of the side panel move: {id, label}
+    fine: false,        // those arrows move a fader by 0.1 dB instead of 1 dB, a pan slider by 1 instead of 5
     status: null,       // mixer link state, from the bridge
     bridge: false,      // is the event stream to the bridge up
     mix: 'main',
@@ -28,7 +29,7 @@
   var binds = {};       // param id -> [{g: group, fn: update}]
   var meterBinds = {};  // channel key -> [{g: group, fn: update}]
   var clipBinds = {};   // channel key -> [{g: group, fn: update}]
-  var faderNodes = [];  // every fader on the page: {g: group, id: param id, node: element}
+  var faderNodes = [];  // every fader and pan slider on the page: {g: group, id: param id, node: element}
   var bankKeys = [];    // every button of the bottom bar: {b: button, keys: the channels it leads to}
 
   function $(id) { return document.getElementById(id); }
@@ -150,7 +151,7 @@
 
   /* The bars beside a fader: one, or two for left and right. */
   function buildMeter(group, key) {
-    var meter = el('div', 'meter');
+    var meter = el('div', 'meter' + (S.metered[key] > 1 ? ' two' : ''));
     meter.style.setProperty('--n', S.meter.segments);
     meter.style.setProperty('--z', (100 * S.meter.zero / S.meter.segments).toFixed(3) + '%');
     var bars = [];
@@ -389,31 +390,55 @@
       if (onValue) onValue(v);
     });
     attachDrag(f, id, true, function () { return f.clientHeight - cap.offsetHeight; });
-    faderNodes.push({ g: group, id: id, node: f });
-    f.addEventListener('pointerdown', function () { selectFader(id, label || ''); });
-    if (S.sel && S.sel.id === id) f.classList.add('sel');
+    selectable(group, id, f, label || '');
     return f;
+  }
+
+  /* Touching a fader or a pan slider selects it for the arrows of the side panel. */
+  function selectable(group, id, node, label) {
+    faderNodes.push({ g: group, id: id, node: node });
+    node.addEventListener('pointerdown', function () { selectControl(id, label); });
+    if (S.sel && S.sel.id === id) node.classList.add('sel');
   }
 
   // ------------------------------------------------------------ side panel
 
-  /* The fader that was touched last is the selected one: the arrows of the
-   * side panel move it by 1 dB a tap, or by 0.1 dB with Fine on. */
-  function selectFader(id, label) {
+  /* The fader or pan slider that was touched last is the selected one, and
+   * is marked as such. The arrows of the side panel move it: a fader by 1 dB
+   * a tap, or by 0.1 dB with Fine on; a pan slider by 5, or by 1 with Fine. */
+  function selectControl(id, label) {
     if (S.sel && S.sel.id === id) return;
     S.sel = { id: id, label: label };
     showSelected();
   }
 
+  function isPan(id) { var c = curveOf(id); return !!c && c.u === 'pan'; }
+
   function showSelected() {
     if (S.sel && !faderNodes.some(function (f) { return f.id === S.sel.id; })) S.sel = null;   // gone from the page
-    faderNodes.forEach(function (f) { f.node.classList.toggle('sel', !!S.sel && f.id === S.sel.id); });
+    faderNodes.forEach(function (f) {
+      var on = !!S.sel && f.id === S.sel.id;
+      f.node.classList.toggle('sel', on);
+    });
+    var strips = document.querySelectorAll('.strip');
+    for (var i = 0; i < strips.length; i++) {
+      strips[i].classList.toggle('hassel', !!strips[i].querySelector('.sel'));
+    }
     unbind('sel');
     var name = $('sideName'), value = $('sideValue');
     if (!name) return;
     name.textContent = S.sel ? S.sel.label : 'Touch a';
-    value.textContent = S.sel ? '' : 'fader';
+    value.textContent = S.sel ? '' : 'fader/pan';
     $('side').classList.toggle('nosel', !S.sel);
+    var pan = !!S.sel && isPan(S.sel.id);
+    var up = $('sideUp'), down = $('sideDown');
+    if (up && down) {
+      // a pan slider goes sideways, and so do its arrows: the upper one to the right
+      up.textContent = pan ? '\u25b6' : '\u25b2';
+      down.textContent = pan ? '\u25c0' : '\u25bc';
+      up.setAttribute('aria-label', pan ? 'Selected pan to the right' : 'Selected fader up');
+      down.setAttribute('aria-label', pan ? 'Selected pan to the left' : 'Selected fader down');
+    }
     if (S.sel) {
       var curve = curveOf(S.sel.id);
       bind('sel', S.sel.id, function (v) { value.textContent = fmt(curve, v); });
@@ -423,10 +448,16 @@
   function nudgeSelected(sign) {
     if (!S.sel || locked()) return;
     var id = S.sel.id, c = curveOf(id);
-    if (!c || c.k !== 'fader') return;
-    var db = fromNorm(c, val(id)) + sign * (S.fine ? 0.1 : 1);
-    db = Math.round(10 * Math.min(c.hi, Math.max(c.lo, db))) / 10;     // on tenths, as the strips show it
-    send(id, clamp(Math.pow((db - c.lo) / (c.hi - c.lo), 1 / 0.69)));
+    if (!c) return;
+    if (c.k === 'fader') {
+      var db = fromNorm(c, val(id)) + sign * (S.fine ? 0.1 : 1);
+      db = Math.round(10 * Math.min(c.hi, Math.max(c.lo, db))) / 10;     // on tenths, as the strips show it
+      send(id, clamp(Math.pow((db - c.lo) / (c.hi - c.lo), 1 / 0.69)));
+    } else if (c.u === 'pan' && c.hi > c.lo) {
+      var p = Math.round(fromNorm(c, val(id))) + sign * (S.fine ? 1 : 5);    // on whole numbers, as shown
+      p = Math.min(c.hi, Math.max(c.lo, p));
+      send(id, clamp((p - c.lo) / (c.hi - c.lo)));
+    }
   }
 
   function cueIds() {
@@ -456,8 +487,8 @@
     box.appendChild(sel);
     var up = sideButton('arrow', '\u25b2', function () { nudgeSelected(1); });
     var down = sideButton('arrow', '\u25bc', function () { nudgeSelected(-1); });
-    up.setAttribute('aria-label', 'Selected fader up');
-    down.setAttribute('aria-label', 'Selected fader down');
+    up.id = 'sideUp';
+    down.id = 'sideDown';
     box.appendChild(up);
     box.appendChild(down);
     var fine = sideButton('fine' + (S.fine ? ' on' : ''), 'FINE', function () {
@@ -511,7 +542,7 @@
 
   /* The pan slider of a strip. It is small, so a finger has to travel twice
    * its width for the whole range, and it catches at the centre. */
-  function buildPan(group, id) {
+  function buildPan(group, id, label) {
     var pan = el('div', 'pan has');
     var out = el('span', 'pv');
     var track = el('div', 'track');
@@ -527,6 +558,7 @@
     });
     attachDrag(pan, id, false, function () { return 2 * (track.clientWidth - dot.offsetWidth); },
                function (v) { return Math.abs(v - 0.5) < 0.02 ? 0.5 : v; });
+    selectable(group, id, pan, label);
     return pan;
   }
 
@@ -547,8 +579,9 @@
     }
     strip.appendChild(name);
 
+    var called = (ch.group === 'in' ? 'In ' : '') + ch.label;
     if (ids.p != null) {
-      strip.appendChild(buildPan(group, ids.p));
+      strip.appendChild(buildPan(group, ids.p, called + ' pan'));
     } else if (!opts.compact) {
       strip.appendChild(el('div', 'pan'));
     }
@@ -575,8 +608,7 @@
       var db = el('div', 'db');
       var fc = curveOf(ids.f);
       if (opts.level && S.metered[ch.key]) strip.appendChild(buildLevelText(group, ch.key));
-      strip.appendChild(buildFader(group, ids.f, function (v) { db.textContent = fmt(fc, v); }, ch.key,
-                                   (ch.group === 'in' ? 'In ' : '') + ch.label));
+      strip.appendChild(buildFader(group, ids.f, function (v) { db.textContent = fmt(fc, v); }, ch.key, called));
       strip.appendChild(db);
     }
     return strip;
@@ -643,6 +675,7 @@
     renderStrips();
     renderMaster();
     showSelected();
+    viewChanged();
     var sel = $('mixes').querySelector('.sel');
     if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
@@ -689,6 +722,51 @@
     return b;
   }
 
+  // ------------------------------------------------------------ what is on the screen
+
+  /* With --more-meters the bridge asks the mixer for the levels of more
+   * channels than fit in one request, so it wants to know which strips are
+   * on the screen: those it asks for often. The page says so when that
+   * changes, and every few seconds, so that the bridge can tell a page that
+   * is still open from one that is gone. */
+  var viewTimer = null, viewTold = '', viewAt = 0;
+
+  function shownKeys() {
+    var keys = [], seen = {};
+    function add(key) { if (key && !seen[key]) { seen[key] = true; keys.push(key); } }
+    var box = $('strips'), frame = box.getBoundingClientRect();
+    var strips = box.querySelectorAll('.strip');
+    for (var i = 0; i < strips.length; i++) {
+      var r = strips[i].getBoundingClientRect();
+      if (r.right > frame.left + 4 && r.left < frame.right - 4) add(strips[i].dataset.key);
+    }
+    var master = $('master').querySelector('.strip');
+    if (master) add(master.dataset.key);
+    add(S.detail);
+    return keys;
+  }
+
+  function tellView(again) {
+    if (!S.view || !S.layout || document.hidden) return;
+    var keys = shownKeys(), text = keys.join(' ');
+    if (!again && text === viewTold) return;
+    viewTold = text;
+    viewAt = Date.now();
+    fetch('api/view', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cid: CID, keys: keys })
+    }).catch(function () { viewTold = ''; });      // the next look tells it again
+  }
+
+  function viewChanged() {
+    if (!S.view) return;
+    if (viewTimer) clearTimeout(viewTimer);
+    viewTimer = setTimeout(function () { viewTimer = null; tellView(false); }, 200);
+  }
+
+  setInterval(function () { if (Date.now() - viewAt > 9000) tellView(true); }, 3000);
+
   // ------------------------------------------------------------ detail panel
 
   function openDetail(key) {
@@ -696,6 +774,7 @@
     S.detailTab = 0;
     renderDetail();
     $('detail').hidden = false;
+    viewChanged();
   }
 
   function closeDetail() {
@@ -703,6 +782,7 @@
     unbind('detail');
     $('detail').hidden = true;
     showSelected();
+    viewChanged();
   }
 
   function renderDetail() {
@@ -729,6 +809,7 @@
     pane.textContent = '';
     pane.scrollTop = 0;
     pane.appendChild(buildSection(ch.sections[S.detailTab]));
+    showSelected();
   }
 
   function sliderRow(c) {
@@ -966,11 +1047,13 @@
     renderMaster();
     if (S.detail) renderDetail();
     renderSide();
+    viewChanged();
   }
 
   function onInit(d) {
     S.status = d.status;
     S.metered = d.metered || {};
+    S.view = !!d.view;
     if (d.meter && d.meter.segments > 0) S.meter = d.meter;
     S.meters = d.meters || {};
     if (d.layout) {
@@ -1038,6 +1121,9 @@
   $('infoReload').addEventListener('click', function () { reloadFromMixer(); $('info').hidden = true; });
   $('info').addEventListener('click', function (e) { if (e.target === $('info')) $('info').hidden = true; });
   document.addEventListener('gesturestart', function (e) { e.preventDefault(); });   // no pinch zoom on iOS
+  $('strips').addEventListener('scroll', viewChanged);
+  window.addEventListener('resize', viewChanged);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) tellView(true); });
 
   updateStatus();
   connect();

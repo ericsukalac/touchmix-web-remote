@@ -8,8 +8,8 @@ import sys
 import threading
 import time
 
-from . import __version__, discover, runner
-from .link import MixerLink, safe_client_name
+from . import __version__, discover, names, runner
+from .link import MixerLink
 from .server import WebUI
 
 log = logging.getLogger('tmremote')
@@ -49,9 +49,14 @@ def open_in_app(url):
         return False
 
 
+def single_file():
+    """The single-file program, if that is what runs."""
+    return sys.argv[0] if sys.argv and sys.argv[0].endswith('.pyz') else ''
+
+
 def default_log_path():
     """Beside the single-file program if that is what runs, else in the current folder."""
-    program = sys.argv[0] if sys.argv and sys.argv[0].endswith('.pyz') else ''
+    program = single_file()
     folder = os.path.dirname(os.path.abspath(program)) if program else os.getcwd()
     return os.path.join(folder, LOG_NAME)
 
@@ -88,11 +93,25 @@ def setup_logging(verbose, path):
 
 def find_and_tell(args):
     """--discover: look for mixers, print what was found, change nothing."""
-    say('This device: %s' % (', '.join(discover.local_addresses()) or 'no network address found'))
+    mine = discover.local_addresses()
+    say('This device: %s' % (', '.join(mine) or 'no network address found'))
     found = discover.browse(timeout=3.0)
-    address = (args.host or '').partition(':')[0] or (MIXER_AP_ADDRESS if args.ipad else '')
-    if not found and address:
+    address = (args.host or '').partition(':')[0]
+    if not found:
         say('No answer to the discovery query sent to the whole network (normal on an iPad).')
+    if not found and not address:
+        for own, others in discover.own_networks():
+            say('Asking each of the %d other addresses of this network (%s to %s) for its mixer service...'
+                % (len(others), others[0], others[-1]))
+            tally = discover.ask_around(others, first=False)
+            found += tally['mixers']
+            if tally['asked'] and tally['failed'] == tally['asked']:
+                say('    could not send to any of them (%s).' % tally['error'])
+            else:
+                say('    %s.' % ('%d answered' % len(tally['mixers']) if tally['mixers'] else 'none answered'))
+        if not found and args.ipad and (not mine or any(discover.same_network(MIXER_AP_ADDRESS, a) for a in mine)):
+            address = MIXER_AP_ADDRESS          # where the mixer is on its own Wi-Fi
+    if not found and address:
         say('Asking %s itself for its mixer service...' % address)
         found = discover.ask(address, tries=3)
         say('It answered.' if found else 'No answer to that either.')
@@ -135,18 +154,22 @@ def main(argv=None, stop=None):
         description='Web remote for QSC TouchMix-8/16 mixers. Run it on a computer on the same network '
                     'as the mixer, then open the address it prints on the iPad.')
     ap.add_argument('--host', metavar='IP[:PORT]',
-                    help='address of the mixer. Default: find it on the network (mDNS)')
+                    help='address of the mixer. Default: find it on the network this device is on, by asking '
+                         'everyone at once (mDNS) and, where that gets no answer, each address in turn')
     ap.add_argument('--http-port', type=int, metavar='N',
                     help='port of the web UI (default %d; with --ipad the next free one from there)' % HTTP_PORT)
     ap.add_argument('--bind', metavar='ADDR',
                     help='address the web UI listens on (default: all interfaces; with --ipad only this device)')
     ap.add_argument('--ipad', action='store_true',
-                    help='run on the iPad itself, in the a-Shell app: serve only this device, look for the '
-                         'mixer at %s unless --host says otherwise, and open the page in a-Shell\'s '
-                         'own browser' % MIXER_AP_ADDRESS)
+                    help='run on the iPad itself, in the a-Shell app: serve only this device, open the page in '
+                         'a-Shell\'s own browser, and look for the mixer at %s as well, where it is on its '
+                         'own Wi-Fi' % MIXER_AP_ADDRESS)
     ap.add_argument('--name', metavar='NAME',
-                    help='name this controller shows up as on the mixer. Access is granted per name, '
-                         'so keep it the same from run to run. Letters and digits only')
+                    help='name this controller shows up as on the mixer, which grants access per name. '
+                         'Letters and digits only. Kept in %s beside the program for the runs after, '
+                         'where the program is the single file or runs with --ipad. Default: the name kept '
+                         'there, else one made from this computer\'s name, else one made up for this device '
+                         'and kept' % names.NAME_FILE)
     ap.add_argument('--demo', action='store_true', help='no mixer needed: use a built-in simulated TouchMix-16')
     ap.add_argument('--discover', action='store_true', help='list the mixers found on the network, then exit')
     ap.add_argument('--dump-config', metavar='FILE',
@@ -154,6 +177,10 @@ def main(argv=None, stop=None):
     ap.add_argument('--no-meters', action='store_true',
                     help='show no level meters, and ask the mixer for nothing beyond what versions before '
                          '0.1.8 asked it')
+    ap.add_argument('--more-meters', action='store_true',
+                    help='a trial: also ask the mixer for the levels of the stereo inputs, 2-Trk, the FX returns '
+                         'and the aux outputs. No real mixer has been seen to answer these requests yet, so '
+                         'try it with the amplifiers off first')
     ap.add_argument('--log', metavar='FILE',
                     help='write a detailed log to FILE. With --ipad this is on by default, '
                          'as %s beside the program' % LOG_NAME)
@@ -196,13 +223,13 @@ def serve(args, stop):
         fallback = MIXER_AP_ADDRESS
     bind = args.bind or ('127.0.0.1' if args.ipad else '0.0.0.0')
 
-    name = args.name
-    if name and safe_client_name(name) != name:
-        name = safe_client_name(name) or None
-        say('The mixer has trouble with punctuation in device names; using "%s" instead of "%s".'
-            % (name or 'the default name', args.name))
+    # The simulator grants every name everything, so nothing is kept for it.
+    keep = (args.ipad or single_file()) and not args.demo
+    name, about_name = names.choose(args.name, os.path.dirname(default_log_path()) if keep else None)
+    if args.more_meters and args.no_meters:
+        say('--more-meters does nothing together with --no-meters.')
     link = MixerLink(host=host, port=port, client_name=name, dump_config=args.dump_config,
-                     fallback_host=fallback, meters=not args.no_meters)
+                     fallback_host=fallback, meters=not args.no_meters, more_meters=args.more_meters)
     if args.http_port is not None:
         ports = [args.http_port]
     elif args.ipad:
@@ -245,6 +272,11 @@ def serve(args, stop):
         for addr in addrs or ['<this computer\'s address>']:
             say('    http://%s:%d/' % (addr, web.port))
         say('This controller appears on the mixer as "%s".' % link.client_name)
+        for line in about_name:
+            say(line)
+        if link.more:
+            say('--more-meters: asking the mixer for the levels of its other channels as well. That is a trial:\n'
+                'see what the bars of the stereo inputs, 2-Trk, FX and aux strips do, and keep the log.')
         if not args.ipad:
             say('Press Ctrl-C to stop.')
             return

@@ -19,11 +19,22 @@ GROUP_TITLES = {'in': 'Inputs', 'st': 'Stereo', 'fx': 'FX', 'aux': 'Aux', 'dca':
 
 
 class Param:
-    __slots__ = ('index', 'top', 'section', 'name', 'type', 'value', 'text')
+    __slots__ = ('index', 'top', 'section', 'name', 'type', 'value', 'text', 'block')
 
-    def __init__(self, index, top, section, name, type_, value, text):
+    def __init__(self, index, top, section, name, type_, value, text, block=None):
         self.index, self.top, self.section, self.name = index, top, section, name
         self.type, self.value, self.text = type_, value, text
+        self.block = block         # (Type, Instance) of the top-level block it is in, or None
+
+
+def _block_of(el):
+    """The mixer's own numbers for a top-level block: (Type, Instance), each
+    0 to 255, or None when the file does not give them."""
+    try:
+        block = int(el.get('Type')), int(el.get('Instance'))
+    except (TypeError, ValueError):
+        return None
+    return block if all(0 <= n <= 255 for n in block) else None
 
 
 def parse_config(xml_bytes):
@@ -31,7 +42,7 @@ def parse_config(xml_bytes):
     root = ET.fromstring(xml_bytes)
     params = []
 
-    def walk(el, path):
+    def walk(el, path, block):
         for child in el:
             if child.tag == 'Parameter':
                 try:
@@ -40,11 +51,11 @@ def parse_config(xml_bytes):
                     continue
                 params.append(Param(index, path[0] if path else '', ' > '.join(path[1:]),
                                     (child.get('name') or '').strip(), child.get('Type'),
-                                    child.get('value'), child.get('text')))
+                                    child.get('value'), child.get('text'), block))
             else:
-                walk(child, path + [child.get('Name') or child.tag])
+                walk(child, path + [child.get('Name') or child.tag], block if path else _block_of(child))
 
-    walk(root, [])
+    walk(root, [], None)
     params.sort(key=lambda p: p.index)
     return root.get('Version') or '', params
 
@@ -150,6 +161,9 @@ class Layout:
         self.shown = {}            # switches the page shows the state of and never writes
         self.names = {}            # every parameter: {param_id: (block, effect, name)}, for the log
         self.skipped = []          # controls whose stored value could not be read
+        self.blocks = {}           # the mixer's own numbers: {(Type, Instance): name of that top-level block}
+        self.ids = {}              # {channel key: (Type, Instance)} of the channels the page shows
+        self.stereo = {}           # {channel key: True} where the mixer's settings say "Is stereo"
 
 
 # The lights on a channel strip, after the mixer's own: (label, colour class,
@@ -178,6 +192,8 @@ def build(version, params):
         blocks.setdefault(p.top, OrderedDict()).setdefault(p.section, []).append(p)
         by_index[p.index] = p
         out.names[p.index] = (p.top, p.section, p.name)      # names only: no values, no text
+        if p.block is not None:
+            out.blocks.setdefault(p.block, p.top)
 
     def text_of(top, section, name):
         for p in blocks.get(top, {}).get(section, []):
@@ -248,6 +264,18 @@ def build(version, params):
 
         ch = {'key': info['key'], 'kind': info['kind'], 'group': info['group'], 'label': info['label'],
               'name': text_of(top, 'Control', 'Name'), 'order': info['order']}
+
+        # The mixer's own numbers for this channel, which is how its meter is
+        # asked for, and whether it has two sides.
+        first = next((p for plist in sections.values() for p in plist), None)
+        if first is not None and first.block is not None and out.blocks.get(first.block) == top:
+            out.ids[info['key']] = first.block
+        is_stereo = find('Control', 'Is stereo')
+        try:
+            out.stereo[info['key']] = float(is_stereo.value) >= 0.5 if is_stereo is not None \
+                else bool(info.get('stereo'))
+        except (TypeError, ValueError):
+            out.stereo[info['key']] = bool(info.get('stereo'))
 
         strip = {}
         for short, name in (('f', 'Fader'), ('m', 'Mute'), ('s', 'Solo'), ('p', 'Pan')):

@@ -5,6 +5,7 @@ the mixer link.
     GET  /api/events      server-sent events: init, set, status, meters, clips, ping
     POST /api/set         {"cid": "...", "changes": [[param_id, value], ...]}
     POST /api/clips       {"clear": "all"} or {"clear": ["in1", ...]}: put clip lights out
+    POST /api/view        {"cid": "...", "keys": ["in1", ...]}: the channels this page shows now
     POST /api/reconnect   drop the mixer session and load everything again
     GET  /api/debug       link counters, meter levels and the last raw poll reply
 """
@@ -30,6 +31,7 @@ STATIC = {
 }
 MAX_BODY = 64 * 1024
 MAX_CHANGES = 256
+MAX_KEYS = 128
 PING_SECONDS = 10
 
 
@@ -43,9 +45,9 @@ class Handler(BaseHTTPRequestHandler):
     def log_request(self, code='-', size='-'):
         # A moving fader sends a request for every step. The link sums the changes up for the
         # log instead (MixerLink._tell_changes); only requests that were turned down are listed.
-        if getattr(self, 'command', None) == 'POST' and urlsplit(getattr(self, 'path', '')).path == '/api/set' \
-                and str(getattr(code, 'value', code)) == '200':
-            return
+        if getattr(self, 'command', None) == 'POST' and str(getattr(code, 'value', code)) == '200' \
+                and urlsplit(getattr(self, 'path', '')).path in ('/api/set', '/api/view'):
+            return                          # a page also says what it shows every few seconds
         super().log_request(code, size)
 
     # ------------------------------------------------------------ helpers
@@ -120,6 +122,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {'error': 'bad request'})
             # the page's own lights, kept by the bridge: nothing goes to the mixer, so no access is needed
             return self._send(200, {'ok': True, 'cleared': link.clear_clips(None if clear == 'all' else clear)})
+        if path == '/api/view':
+            try:
+                body = json.loads(raw.decode('utf-8'))
+                page, keys = body['cid'], body['keys']
+                if not (isinstance(page, str) and 0 < len(page) <= 40 and isinstance(keys, list)
+                        and len(keys) <= MAX_KEYS and all(isinstance(key, str) for key in keys)):
+                    raise ValueError('neither a page nor a list of channels')
+            except (ValueError, TypeError, KeyError, UnicodeDecodeError):
+                return self._send(400, {'error': 'bad request'})
+            # what the page shows decides which levels are asked for most often; nothing is written
+            return self._send(200, {'ok': True, 'keys': link.set_view(page, keys)})
         if path != '/api/set':
             return self._send(404, {'error': 'not found'})
         try:

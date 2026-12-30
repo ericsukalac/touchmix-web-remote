@@ -4,11 +4,13 @@ The mixer picks its control port itself (it has been seen to change after a
 reboot) and advertises it over mDNS / DNS-SD as the service `_ds2inet._tcp`,
 with a TXT record like `ProtocolVersion=1 SWVersion=196608 DeviceType=MicroX16`.
 
-Three ways to find it, from quick to slow:
+Four ways to find it, from quick to slow:
 
 * browse(): the usual multicast question to everyone on the network.
 * ask(ip): the same question sent to one device only. Needs its address, but
   no multicast, which an iPad app is not allowed to send.
+* ask_around(addresses): that question sent to each address of this device's
+  own network in turn. Needs no address, and no multicast either.
 * locate(ip): connect to its ports until one greets like a TouchMix.
 """
 import collections
@@ -18,6 +20,7 @@ import os
 import selectors
 import socket
 import struct
+import sys
 import time
 
 from . import protocol as P
@@ -247,6 +250,164 @@ def ask(ip, timeout=1.0, tries=1, port=None):
     finally:
         s.close()
     return answers.mixers(ip=ip)
+
+
+# ------------------------------------------------------- this device's network
+
+AROUND_MOST = 22            # never ask more addresses than a network this many bits wide has: 1022
+
+
+def _numbers(addr):
+    try:
+        parts = [int(part) for part in addr.split('.')]
+    except (ValueError, AttributeError):
+        return None
+    return parts if len(parts) == 4 and all(0 <= part <= 255 for part in parts) else None
+
+
+def private(addr):
+    """Is this the kind of address a home router, a stage router or the
+    mixer's own Wi-Fi hands out (RFC 1918)? Only such networks are asked."""
+    n = _numbers(addr)
+    return bool(n) and (n[0] == 10 or (n[0] == 172 and 16 <= n[1] <= 31) or (n[0] == 192 and n[1] == 168))
+
+
+def same_network(a, b, bits=24):
+    """Do two addresses share their first `bits` bits?"""
+    a, b = _numbers(a), _numbers(b)
+    if not a or not b:
+        return False
+    shift = 32 - bits
+    return struct.unpack('>I', bytes(a))[0] >> shift == struct.unpack('>I', bytes(b))[0] >> shift
+
+
+def _prefix(addr):
+    """How many leading bits of this device's address `addr` name its
+    network, as far as the system tells; None when it does not.
+
+    Asked of the system the way `ifconfig` does. Linux and Apple's systems
+    number that request differently and lay the answer out alike."""
+    try:
+        import fcntl
+        if sys.platform.startswith('linux'):
+            get_addr, get_mask = 0x8915, 0x891b
+        elif sys.platform in ('darwin', 'ios'):
+            get_addr, get_mask = 0xc0206921, 0xc0206925
+        else:
+            return None
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            for _, name in socket.if_nameindex():
+                request = struct.pack('16s24x', name.encode('ascii', 'replace')[:15])
+                try:
+                    if socket.inet_ntoa(fcntl.ioctl(s.fileno(), get_addr, request)[20:24]) != addr:
+                        continue
+                    mask = struct.unpack('>I', fcntl.ioctl(s.fileno(), get_mask, request)[20:24])[0]
+                except OSError:
+                    continue
+                bits = bin(mask).count('1')
+                if mask and mask == (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF:
+                    return bits
+        finally:
+            s.close()
+    except Exception:           # not every system has all of this; then the usual 24 bits are assumed
+        pass
+    return None
+
+
+def neighbours(addr, bits=None):
+    """The other addresses of the network `addr` is on, nearest first: those
+    that share its first three numbers, then, if the network is wider than
+    that (`bits` fewer than 24), the rest of it, up to 1022 in all. Nothing
+    for an address that is not a private one."""
+    numbers = _numbers(addr)
+    if not private(addr):
+        return []
+    bits = 24 if bits is None else max(AROUND_MOST, min(30, bits))
+    own = struct.unpack('>I', bytes(numbers))[0]
+    size = 1 << (32 - bits)
+    base = own & ~(size - 1)
+    hosts = [n for n in range(base + 1, base + size - 1) if n != own]
+    # the same first three numbers first, and of those the lower ones first: where routers put things
+    hosts.sort(key=lambda n: (n >> 8 != own >> 8, n))
+    return [socket.inet_ntoa(struct.pack('>I', n)) for n in hosts]
+
+
+def own_networks():
+    """[(this device's address, the other addresses of that network)] for
+    each home or stage network this device is on."""
+    out = []
+    for addr in local_addresses():
+        others = neighbours(addr, _prefix(addr))
+        if others and not any(addr == seen or addr in listed for seen, listed in out):
+            out.append((addr, others))
+    return out
+
+
+def ask_around(addresses, pace=0.004, wait=1.2, first=True, stop=None, port=None):
+    """Put the question of ask() to each of `addresses` in turn.
+
+    One small packet to the mDNS port of each address, and nothing else: no
+    connection is made, and nothing is sent to an address that is not in the
+    list. A mixer answers it wherever it is; other devices ignore it or
+    answer that they have no such service. With `first`, the round ends as
+    soon as one has answered.
+
+    Returns a tally: 'mixers' like browse(), 'asked' and 'failed' as counts
+    of addresses, 'error' the last reason a packet could not be sent."""
+    tally = {'mixers': [], 'asked': 0, 'failed': 0, 'error': ''}
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    except OSError as e:
+        tally['error'] = str(e)
+        return tally
+    question = _question(SERVICE, _PTR, os.getpid() & 0xFFFF or 1)
+    where = port or MDNS_PORT
+    answered = []
+
+    def listen():
+        while True:
+            try:
+                data, (source, _) = s.recvfrom(9000)
+            except OSError:                 # including "nothing yet"
+                return
+            answers = _Answers()
+            answers.read(data, source)
+            if (answers.ptr or answers.srv) and source not in answered:
+                answered.append(source)
+
+    def stopped():
+        return stop is not None and stop.is_set()
+
+    try:
+        s.setblocking(False)
+        for addr in addresses:
+            if stopped() or (first and answered):
+                break
+            tally['asked'] += 1
+            try:
+                s.sendto(question, (addr, where))
+            except OSError as e:
+                # An address nobody has can fail right here on some systems. That says nothing
+                # about the others, unless it is every one of them.
+                tally['failed'] += 1
+                tally['error'] = str(e)
+                if tally['failed'] == tally['asked'] >= 16 and e.errno in _NO_ROUTE:
+                    break                   # this device is not on that network at all, or may not use it
+            time.sleep(pace)
+            listen()
+        deadline = time.monotonic() + (0.0 if tally['failed'] == tally['asked'] else wait)
+        while time.monotonic() < deadline and not stopped():
+            listen()
+            if answered:
+                deadline = min(deadline, time.monotonic() + (0.0 if first else 0.3))
+            time.sleep(0.02)
+    finally:
+        s.close()
+    for source in answered[:4]:
+        if not stopped():
+            tally['mixers'] += ask(source, tries=2, port=port)
+    return tally
 
 
 # ---------------------------------------------------------------- without mDNS

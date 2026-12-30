@@ -3,6 +3,8 @@ so they need no hardware:
 
     python3 -m unittest discover -s tests
 """
+import collections
+import errno
 import http.client
 import json
 import logging
@@ -12,7 +14,6 @@ import queue
 import re
 import signal
 import socket
-import struct
 import struct
 import subprocess
 import sys
@@ -24,13 +25,18 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 
-from tmremote import __version__, curves, discover, model, protocol as P, runner      # noqa: E402
+from tmremote import __version__, curves, discover, model, names, protocol as P, runner      # noqa: E402
 from tmremote.demo import DemoMixer                              # noqa: E402
 from tmremote import link as link_module                         # noqa: E402
 from tmremote.link import MixerLink, Subscriber, default_client_name, safe_client_name    # noqa: E402
 from tmremote.server import WebUI                                # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+
+# No test asks around on the network this computer happens to be on: a test that is about
+# that search says which addresses there are.
+REAL_OWN_NETWORKS = discover.own_networks
+discover.own_networks = lambda: []
 
 
 def wait_for(condition, timeout=8.0, what='condition'):
@@ -255,8 +261,9 @@ class ProtocolTest(unittest.TestCase):
         later = bytes.fromhex('99999999 1000 ff000100 ff000200 ff010200 ff020200')
         entries = P.parse_clip_notice(later)
         self.assertEqual(entries, [(0xFF, 0, 1, 0), (0xFF, 0, 2, 0), (0xFF, 1, 2, 0), (0xFF, 2, 2, 0)])
-        # an input is named as a poll asks for it, with ff in front; what the others name is not known
+        # an input is named as a poll asks for it, with ff in front; the others are Aux 1 to 3
         self.assertEqual([P.clipped_input(entry) for entry in entries], [1, None, None, None])
+        self.assertEqual([P.clipped_block(entry) for entry in entries], [(1, 0), (2, 0), (2, 1), (2, 2)])
         self.assertEqual([P.clipped_input(entry) for entry in ((0xFF, 15, 1, 0), (0xFF, 16, 1, 0), (0, 3, 1, 0),
                                                                (0xFF, 3, 1, 1))], [16, None, None, None])
         self.assertEqual(P.parse_clip_notice(struct.pack('<IH', P.CLIP_NOTICE, 0)), [])
@@ -267,6 +274,41 @@ class ProtocolTest(unittest.TestCase):
         # the simulator's own
         (kind, payload), = P.Splitter().feed(P.clip_notice(entries))
         self.assertEqual((kind, payload), (P.POLL_RESP, later))
+
+    def test_a_clip_notice_names_blocks_of_the_settings_file(self):
+        # A TouchMix-16 sent this 19 times in 1.5 s, while Main's level stood at the top of the
+        # meter on both sides. Its settings file has Main as <Channel Type="3" Instance="0">.
+        entries = P.parse_clip_notice(bytes.fromhex('99999999 0800 ff000300 ff000300'))
+        self.assertEqual([P.clipped_block(entry) for entry in entries], [(3, 0), (3, 0)])
+        self.assertEqual([P.clipped_input(entry) for entry in entries], [None, None])
+        # an entry that asks for a level is not one that names a clip, nor is one with something at its end
+        self.assertEqual([P.clipped_block(entry) for entry in ((0, 0, 3, 0), (10, 0, 15, 0), (0xFF, 0, 3, 1))],
+                         [None, None, None])
+
+    def test_a_level_is_asked_for_by_the_numbers_of_its_block_in_the_settings_file(self):
+        # The official app's third request, as Touchmix-Revive recorded it. A TouchMix-16 has
+        # 2-Trk PB as <Channel Type="15" Instance="0">, and it is stereo: left and right.
+        self.assertEqual(P.block_entries((15, 0), stereo=True), [(0, 0, 15, 0), (10, 0, 15, 0)])
+        self.assertEqual(P.entries_request(P.block_entries((15, 0), stereo=True)),
+                         bytes.fromhex('03000a000300 00000f00 0a000f00'))
+        # An input is Type 1 and its Instance counts from 0: the entries of the app's first request.
+        self.assertEqual(P.block_entries((1, 4)), [(0, 4, 1, 0)])
+        self.assertEqual(P.input_entries([5, 16]), [(0, 4, 1, 0), (0, 15, 1, 0)])
+        for bank in P.METER_BANKS:
+            self.assertEqual(P.poll_entries(7, P.input_entries(bank)), P.poll(7, bank))
+
+        message = P.poll_entries(9, P.block_entries((2, 5)) + P.block_entries((16, 1), stereo=True))
+        (kind, payload), = P.Splitter().feed(message)
+        self.assertEqual((kind, len(message)), (P.POLL_REQ, 6 + 8 + 6 + 12))
+        self.assertEqual(P.parse_poll_entries(payload), (9, [(0, 5, 2, 0), (0, 1, 16, 0), (10, 1, 16, 0)]))
+        self.assertEqual(P.parse_poll_request(payload), (9, [None, None, None]))
+        # never more at once than the app asks for, and nothing but four small numbers to an entry
+        for entries in ([], [(0, 0, 1, 0)] * 9, [(0, 0, 1)], [(0, 0, 256, 0)], [(0, -1, 1, 0)], [(0, 0, 1.0, 0)]):
+            with self.assertRaises(ValueError, msg=entries):
+                P.entries_request(entries)
+        for block in ((256, 0), (1, -1), (1.0, 0)):
+            with self.assertRaises(ValueError, msg=block):
+                P.block_entries(block)
 
     def test_an_action_s_numbers_are_read_without_its_text(self):
         payload = struct.pack('<HfIH', 28, 1.0, 0x00010002, 6) + b'secret'
@@ -366,6 +408,37 @@ class ModelTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.demo.close()
+
+    def test_every_channel_keeps_the_numbers_the_mixer_gives_its_block(self):
+        # as a real TouchMix-16 (firmware 3.0) has them in its settings file
+        ids = self.built.ids
+        self.assertEqual([ids[key] for key in ('main', 'in1', 'in16', 'st17', 'st19', 'pb', 'rec')],
+                         [(3, 0), (1, 0), (1, 15), (14, 0), (14, 1), (15, 0), (18, 0)])
+        self.assertEqual([ids[key] for key in ('aux1', 'aux6', 'aux7', 'aux9', 'fx1', 'fx4', 'dca8', 'mgfx')],
+                         [(2, 0), (2, 5), (16, 0), (16, 1), (8, 0), (8, 3), (7, 7), (12, 8)])
+        self.assertEqual(sorted(ids), sorted(self.channels))
+        blocks = self.built.blocks
+        self.assertEqual([blocks[block] for block in ((3, 0), (1, 11), (2, 0), (16, 0), (15, 0), (13, 0), (5, 0))],
+                         ['Main', 'In 12', 'Aux 1', 'Aux 7/8', '2-Trk PB', 'Global', 'Rta Local'])
+        # which of them have a left and a right is the mixer's own word as well
+        self.assertEqual(sorted(key for key, two in self.built.stereo.items() if two),
+                         sorted(['main', 'st17', 'st19', 'pb', 'rec', 'aux7', 'aux9', 'fx1', 'fx2', 'fx3', 'fx4']))
+
+    def test_a_settings_file_without_block_numbers_still_loads(self):
+        xml = re.sub(rb'<Channel Type="\d+" Instance="\d+"', b'<Channel', self.xml)
+        built = model.build(*model.parse_config(xml))
+        self.assertEqual((built.ids, built.blocks), ({}, {}))
+        self.assertEqual(len(built.layout['channels']), len(self.channels))
+        for odd in (b'Type="x" Instance="0"', b'Type="1" Instance="300"', b'Type="-1" Instance="0"'):
+            xml = self.xml.replace(b'<Channel Type="1" Instance="0"', b'<Channel ' + odd)
+            built = model.build(*model.parse_config(xml))
+            self.assertNotIn('in1', built.ids, odd)
+            self.assertEqual(built.ids['in2'], (1, 1))
+        # two blocks that claim the same numbers: the first one has them
+        xml = self.xml.replace(b'<Channel Type="1" Instance="1" ', b'<Channel Type="1" Instance="0" ')
+        built = model.build(*model.parse_config(xml))
+        self.assertEqual(built.ids['in1'], (1, 0))
+        self.assertNotIn('in2', built.ids)
 
     def test_channels_and_mixes(self):
         keys = list(self.channels)
@@ -844,6 +917,10 @@ class MeterTest(unittest.TestCase):
                 self.link.layout = layout
         info = self.link.debug_info()['meters']
         self.assertEqual(info['inputs_9_to_16'], 'asked for')
+        # the other channels are asked for only on request, and a page need not say what it shows
+        self.assertIn('--more-meters', info['other_channels'])
+        self.assertIs(json.loads(self.link.subscribe()[1][1])['view'], False)
+        self.assertEqual({entries[0][2] for entries in list(self.demo.asked)}, {1})
         self.assertEqual(info['replies_not_understood'], 0)
         self.assertEqual(list(info['reply_sizes']), ['46'])
         self.assertTrue(info['last_reply'].startswith('46 bytes: '), info['last_reply'])
@@ -968,6 +1045,190 @@ class MeterTest(unittest.TestCase):
         # input 2 is below the meter's first segment now, which is no signal
         self.assertTrue(logs.output[0].endswith('line: main 0.500/0.250, in10 1.000'), logs.output)
 
+    OTHERS = ('st17', 'st19', 'pb', 'rec', 'fx1', 'fx2', 'fx3', 'fx4',
+              'aux1', 'aux2', 'aux3', 'aux4', 'aux5', 'aux6', 'aux7', 'aux9')
+    STEREO = ('st17', 'st19', 'pb', 'rec', 'fx1', 'fx2', 'fx3', 'fx4', 'aux7', 'aux9')
+    # the requests --more-meters adds for a TouchMix-16, by the Type of their first entry
+    REQUESTS = {14: 'Stereo In 17/18, Stereo In 19/20, 2-Trk PB, 2-Trk Rec', 8: 'FX 1, FX 2, FX 3, FX 4',
+                2: 'Aux 1, Aux 2, Aux 3, Aux 4, Aux 5, Aux 6, Aux 7/8', 16: 'Aux 9/10'}
+
+    def sent(self, polls):
+        """What the next `polls` polls ask for: a count for each Type of first entry (1: inputs)."""
+        del self.demo.asked[:]
+        wait_for(lambda: len(self.demo.asked) >= polls, what='%d polls' % polls)
+        return collections.Counter(entries[0][2] for entries in list(self.demo.asked)[:polls])
+
+    def test_more_meters_asks_for_the_other_channels_by_the_numbers_of_their_blocks(self):
+        demo = DemoMixer()
+        demo.levels.update({'main': (0.5, 0.25), 3: 0.75, 'st17': (0.5, 0.25), 'pb': (0.125, 0.0), 'rec': (0.875, 0.875),
+                            'fx2': (0.0, 0.375), 'aux3': 0.625, 'aux7': (0.25, 0.5)})
+        with self.assertLogs('tmremote', 'INFO') as logs:
+            self.start(demo, more_meters=True)
+            wait_for(lambda: len(self.link.levels) == 17 + len(self.OTHERS), what='levels of every channel')
+        expected = dict({'in%d' % n: 0.0 for n in range(1, 17)}, main=[0.5, 0.25], in3=0.75)
+        expected.update({key: [0.0, 0.0] if key in self.STEREO else 0.0 for key in self.OTHERS})
+        expected.update(st17=[0.5, 0.25], pb=[0.125, 0.0], rec=[0.875, 0.875], fx2=[0.0, 0.375], aux3=0.625,
+                        aux7=[0.25, 0.5])
+        self.assertEqual(self.link.levels, expected)
+
+        # what went to the mixer: the two requests for the inputs as ever, and four more
+        stereo = lambda kind, instance: [(0, instance, kind, 0), (10, instance, kind, 0)]       # noqa: E731
+        self.assertEqual({tuple(entries) for entries in list(demo.asked)}, {
+            tuple((0, n, 1, 0) for n in range(8)), tuple((0, n, 1, 0) for n in range(8, 16)),
+            tuple(stereo(14, 0) + stereo(14, 1) + stereo(15, 0) + stereo(18, 0)),
+            tuple(stereo(8, 0) + stereo(8, 1) + stereo(8, 2) + stereo(8, 3)),
+            tuple([(0, n, 2, 0) for n in range(6)] + stereo(16, 0)),
+            tuple(stereo(16, 1))})
+        sent = [payload for kind, payload in list(demo.received) if kind == P.POLL_REQ]
+        self.assertEqual({len(payload) for payload in sent}, {46, 22})          # none longer than the app's own
+        said = [record.getMessage() for record in logs.records]
+        self.assertIn('--more-meters: also asking for the levels of ' + '; '.join(self.REQUESTS.values()), said)
+        for title in self.REQUESTS.values():
+            self.assertIn('the mixer answers for more levels (--more-meters): ' + title, said)
+
+        snapshot = json.loads(self.link.subscribe()[1][1])
+        self.assertEqual(snapshot['metered'], dict({'in%d' % n: 1 for n in range(1, 17)}, main=2,
+                                                   **{key: 2 if key in self.STEREO else 1 for key in self.OTHERS}))
+        self.assertIs(snapshot['view'], True)
+        info = self.link.debug_info()['meters']
+        self.assertEqual([(entry['channels'], entry['state'], entry['left_out']) for entry in info['other_channels']],
+                         [(title, 'asked for', {}) for title in self.REQUESTS.values()])
+        self.assertTrue(all(entry['answered_this_session'] for entry in info['other_channels']))
+        self.assertEqual((info['on_the_pages_now'], info['replies_not_understood']), ('no page has said', 0))
+
+        # the log's line of highest levels has them all, in the order of the page
+        with self.assertLogs('tmremote', 'DEBUG') as logs:
+            self.link._tell_levels()
+        self.assertTrue(logs.output[0].endswith(
+            'line: main 0.500/0.250, in3 0.750, st17 0.500/0.250, pb 0.125/0.000, rec 0.875/0.875, '
+            'fx2 0.000/0.375, aux3 0.625, aux7 0.250/0.500'), logs.output)
+
+    def test_what_a_page_shows_is_asked_for_often_and_the_rest_now_and_then(self):
+        with mock.patch.object(link_module, 'POLL_INTERVAL', 0.01):
+            self.start(more_meters=True)
+            wait_for(lambda: len(self.link.levels) == 17 + len(self.OTHERS), what='levels of every channel')
+            # no page has said what it shows: every other poll is for the inputs, the rest take turns
+            sent = self.sent(160)
+            self.assertTrue(78 <= sent[1] <= 82, sent)
+            self.assertTrue(all(17 <= sent[kind] <= 23 for kind in self.REQUESTS), sent)
+
+            # a page that shows an FX return: that request often, the other three now and then
+            self.assertEqual(self.link.set_view('page', ['in1', 'fx2', 'nonsense']), ['fx2', 'in1'])
+            sent = self.sent(160)
+            self.assertTrue(78 <= sent[1] <= 82, sent)
+            self.assertTrue(sent[8] >= 66 and all(1 <= sent[kind] <= 6 for kind in (14, 2, 16)), sent)
+            self.assertEqual(self.link.debug_info()['meters']['on_the_pages_now'], ['in1', 'fx2'])
+
+            # a second page shows the aux outputs: both of their requests, and that of the first page
+            self.link.set_view('other', ['aux1', 'aux9'])
+            sent = self.sent(160)
+            self.assertTrue(all(20 <= sent[kind] <= 30 for kind in (8, 2, 16)) and 1 <= sent[14] <= 12, sent)
+
+            # pages that show inputs only: the inputs nearly all the time
+            self.link.set_view('other', [])
+            self.link.set_view('page', ['in1', 'in2', 'main'])
+            sent = self.sent(160)
+            self.assertTrue(sent[1] >= 146 and all(1 <= sent[kind] <= 4 for kind in self.REQUESTS), sent)
+
+            # a page that has stopped saying is taken to be gone
+            with mock.patch.object(link_module, 'VIEW_KEPT', 0.0):
+                time.sleep(0.05)
+                with self.link.lock:
+                    self.assertIsNone(self.link._shown())
+            self.assertEqual(self.link._views, {})
+        self.assertTrue(online(self.link))
+
+    def test_a_mixer_that_does_not_answer_for_the_other_channels_is_asked_no_more(self):
+        demo = DemoMixer(others=False)
+        demo.levels[2] = 0.5
+        with mock.patch.object(link_module, 'POLL_INTERVAL', 0.01), self.assertLogs('tmremote', 'WARNING') as logs:
+            self.start(demo, more_meters=True)
+            wait_for(lambda: self.link._extras and all(extra.off for extra in self.link._extras),
+                     what='giving up on the four requests')
+        said = [line.split('tmremote:', 1)[1] for line in logs.output]
+        self.assertEqual(sorted(said), sorted(
+            'levels of %s (--more-meters): the mixer gave no usable answer to 20 requests. '
+            'Not asking for them again in this run' % title for title in self.REQUESTS.values()))
+        asked = collections.Counter(entries[0][2] for entries in list(demo.asked))
+        self.assertEqual({kind: asked[kind] for kind in self.REQUESTS},
+                         {kind: link_module.METER_GIVE_UP for kind in self.REQUESTS})
+        time.sleep(0.4)
+        asked = collections.Counter(entries[0][2] for entries in list(demo.asked))
+        self.assertEqual({asked[kind] for kind in self.REQUESTS}, {link_module.METER_GIVE_UP})
+        # the inputs are none the worse for it
+        self.assertTrue(online(self.link))
+        wait_for(lambda: self.link.levels.get('in2') == 0.5 and 'in9' in self.link.levels, what='levels of the inputs')
+        snapshot = json.loads(self.link.subscribe()[1][1])
+        self.assertEqual(sorted(snapshot['metered']), sorted(['main'] + ['in%d' % n for n in range(1, 17)]))
+        self.assertIs(snapshot['view'], False)
+        self.assertIsNone(self.link._more_off)
+        info = self.link.debug_info()['meters']['other_channels']
+        self.assertTrue(all(entry['state'].startswith('no longer asked for: ') for entry in info), info)
+
+        # and that holds for the rest of the run, also after the mixer's settings are loaded again
+        self.link.reconnect()
+        wait_for(lambda: self.link.status['state'] != 'online', what='link dropping the session')
+        wait_for(lambda: online(self.link) and self.link._answered[1] > 5, timeout=15, what='link back online')
+        self.assertTrue(len(self.link._extras) == 4 and all(extra.off for extra in self.link._extras))
+        asked = collections.Counter(entries[0][2] for entries in list(demo.asked))
+        self.assertEqual({asked[kind] for kind in self.REQUESTS}, {link_module.METER_GIVE_UP})
+
+    def test_a_mixer_that_hangs_up_when_asked_for_the_other_channels_is_asked_no_more(self):
+        class Touchy(DemoMixer):
+            def _poll_reply(self, payload):
+                if P.parse_poll_request(payload)[1][0] is None:
+                    self.asked.append(P.parse_poll_entries(payload)[1])
+                    raise OSError('that was too much for it')
+                return super()._poll_reply(payload)
+
+        with mock.patch.object(link_module, 'RETRY_DELAY', 0.2), self.assertLogs('tmremote', 'WARNING') as logs:
+            self.start(Touchy(), more_meters=True)
+            wait_for(lambda: len(self.link._extras_off) == 4, timeout=30, what='giving up on the four requests')
+            wait_for(lambda: online(self.link) and self.link._answered[1] > 5, timeout=15, what='link back online')
+        gave_up = [line for line in logs.output if 'the connection ended before the mixer answered one' in line]
+        self.assertEqual(len(gave_up), 4, logs.output)
+        asked = collections.Counter(entries[0][2] for entries in list(self.demo.asked))
+        self.assertEqual({kind: asked[kind] for kind in self.REQUESTS}, {kind: 1 for kind in self.REQUESTS})
+        time.sleep(0.6)
+        self.assertEqual(sum(1 for entries in list(self.demo.asked) if entries[0][2] != 1), 4)
+        self.assertTrue(online(self.link))
+        self.assertIsNone(self.link._more_off)              # the inputs were not at fault
+
+    def test_an_answer_that_is_no_place_on_a_meter_takes_that_meter_away(self):
+        demo = DemoMixer()
+        demo.levels.update({'st17': (3e30, 0.25), 'aux2': -1.0, 'fx1': (float('nan'), 0.5), 'aux9': (0.5, -2.0),
+                            'aux3': 0.5, 'pb': (1.5, 0.0)})
+        with self.assertLogs('tmremote', 'WARNING') as logs:
+            self.start(demo, more_meters=True)
+            wait_for(lambda: len(self.link._left_out) == 4 and len(self.link.levels) == 17 + len(self.OTHERS) - 4,
+                     what='the levels that are levels')
+        said = [line.split('tmremote:', 1)[1] for line in logs.output]
+        left_out = ' Its meter is left out in this run'
+        self.assertEqual(sorted(said), sorted([
+            'level of Stereo In 17/18 (--more-meters): the mixer answered 3e+30 and 0.25, which is no place on '
+            'its meter.' + left_out,
+            'level of Aux 2 (--more-meters): the mixer answered -1, which is no place on its meter.' + left_out,
+            'level of FX 1 (--more-meters): the mixer answered nan and 0.5, which is no place on its meter.' + left_out,
+            'level of Aux 9/10 (--more-meters): the mixer answered 0.5 and -2, which is no place on its meter.' + left_out,
+            'levels of Aux 9/10 (--more-meters): none of its channels was answered with a level. '
+            'Not asking for them again in this run']))
+        levels = self.link.levels
+        self.assertEqual(sorted(self.link._left_out), ['aux2', 'aux9', 'fx1', 'st17'])
+        self.assertTrue(all(key not in levels for key in self.link._left_out), levels)
+        # the channels beside them keep their meters, and one that reads above the top is a clip
+        self.assertEqual((levels['aux3'], levels['pb'], levels['st19'], levels['fx2']), (0.5, [1.5, 0.0], [0.0, 0.0],
+                                                                                         [0.0, 0.0]))
+        snapshot = json.loads(self.link.subscribe()[1][1])
+        self.assertEqual(sorted(snapshot['metered']), sorted(
+            ['main'] + ['in%d' % n for n in range(1, 17)] + [key for key in self.OTHERS if key not in self.link._left_out]))
+        self.assertEqual(snapshot['clips'], ['pb'])
+        info = json.loads(json.dumps(self.link.debug_info(), allow_nan=False))['meters']
+        self.assertEqual([sorted(entry['left_out']) for entry in info['other_channels']],
+                         [['st17'], ['fx1'], ['aux2'], ['aux9']])
+        self.assertEqual([entry['state'].split(':')[0] for entry in info['other_channels']],
+                         ['asked for', 'asked for', 'asked for', 'no longer asked for'])
+        self.assertTrue(online(self.link))
+
     def test_the_simulated_band_plays_only_when_asked_to(self):
         quiet, lively = DemoMixer(), DemoMixer(lively=True)
         self.addCleanup(quiet.close)
@@ -982,6 +1243,18 @@ class MeterTest(unittest.TestCase):
         seq, levels = P.parse_poll_reply(reply[6:])
         self.assertEqual((seq, len(levels), levels[:2], levels[-1]), (4, 10, [0.0, 0.0], 0.0))
         self.assertTrue(all(math.isfinite(v) and 0 <= v < 1 for v in levels))
+        # The other channels, asked for by the numbers of their blocks: a laptop on the first stereo
+        # input, nothing on the second, the reverb, a monitor mix that is up and one that is down.
+        ask = [(0, 0, 14, 0), (10, 0, 14, 0), (0, 1, 14, 0), (0, 0, 8, 0), (0, 0, 2, 0), (0, 4, 2, 0),
+               (10, 0, 2, 0), (0, 7, 9, 0)]
+        seq, levels = P.parse_poll_reply(lively._poll_reply(P.poll_entries(5, ask)[6:])[6:])
+        self.assertEqual((seq, len(levels)), (5, 10))
+        self.assertTrue(all(0 < v < 1 for v in levels[2:4] + levels[5:7]), levels)
+        self.assertNotEqual(levels[2], levels[3])               # left and right
+        # nothing plugged in; a fader that is down; no right side to a mono output; no such block
+        self.assertEqual(levels[4:5] + levels[7:], [0.0, 0.0, 0.0, 0.0])
+        self.assertEqual(quiet.level('st17'), (0.0, 0.0))
+        self.assertEqual((quiet.level('aux1'), quiet.level('pb')), (0.0, (0.0, 0.0)))
         # the simulator's meter has the scale measured on a real one: 2 % of it to a decibel
         self.assertEqual([DemoMixer._meter(db) for db in (0, 22, 40, -74, -200)], [37 / 48, 1.0, 1.0, 0.0, 0.0])
         self.assertAlmostEqual(DemoMixer._meter(5), 37 / 48 + 0.1)
@@ -1081,14 +1354,14 @@ class ClipLightTest(unittest.TestCase):
             with self.assertLogs('tmremote', 'DEBUG') as logs:
                 self.tell(notice)
                 wait_for(lambda: self.lights() == ['in12'], what='clip light of the input the mixer named')
+            # Aux 1 has clipped as well, the mixer says. It has no meter here, and so no light.
             self.assertEqual([line.split('tmremote:', 1)[1] for line in logs.output], [
-                'the mixer names what has clipped: input 12 and ff000200 (not worked out) '
-                '(14 bytes: 99999999 0800 ff0b0100 ff000200)',
+                'the mixer names what has clipped: In 12, Aux 1 (14 bytes: 99999999 0800 ff0b0100 ff000200)',
                 'clip light on: in12 (the mixer named it)'])
             self.assertEqual(self.link.levels['in12'], 0.0)
 
-            # Cleared on the page while the mixer goes on naming it: the light stays out. It is
-            # not known whether a mixer repeats the list for as long as its own light is on.
+            # Cleared on the page while the mixer goes on naming it: the light stays out. A real
+            # mixer sends the list for as long as the clip lasts, every 80 ms or so.
             self.assertEqual(self.link.clear_clips(), ['in12'])
             for n in (2, 3, 4):
                 self.tell(notice)
@@ -1100,14 +1373,14 @@ class ClipLightTest(unittest.TestCase):
             with self.assertLogs('tmremote', 'DEBUG') as logs:
                 self.tell(P.clip_notice([(0xFF, 11, 1, 0), (0xFF, 1, 1, 0)]))
                 wait_for(lambda: self.lights() == ['in2'], what='clip light of the second input')
-            self.assertIn('the mixer names what has clipped: inputs 12, 2 (14 bytes: 99999999 0800 ff0b0100 ff010100)',
+            self.assertIn('the mixer names what has clipped: In 12, In 2 (14 bytes: 99999999 0800 ff0b0100 ff010100)',
                           logs.output[0])
 
             # the mixer falls silent, and the log says how long it went on
             with self.assertLogs('tmremote', 'DEBUG') as logs:
                 wait_for(lambda: self.link._notice is None, what='end of the notices')
             self.assertRegex(logs.output[-1], r'the mixer has stopped naming what clipped: 5 messages in \d\.\d s, '
-                                              r'the last 1\.\d s ago, with inputs 12, 2$')
+                                              r'the last 1\.\d s ago, with In 12, In 2$')
 
             # named again after the silence: it has clipped again
             self.tell(notice)
@@ -1115,6 +1388,39 @@ class ClipLightTest(unittest.TestCase):
         info = self.link.debug_info()['meters']
         self.assertEqual((info['clip_notices'], info['last_clip_notice'], info['replies_not_understood']),
                          (6, '14 bytes: 99999999 0800 ff0b0100 ff000200', 0))
+        self.assertEqual(set(self.sent_by_the_bridge()) - {P.HELLO, P.POLL_REQ}, set())
+
+    # as a TouchMix-16 sent it when its Main clipped, with a stereo input and something unheard of added
+    NAMES_MAIN = [(0xFF, 1, 14, 0), (0xFF, 0, 3, 0), (0xFF, 0, 3, 0), (0xFF, 9, 9, 0)]
+
+    def test_the_mixer_names_main_once_for_each_side(self):
+        self.start()
+        with self.assertLogs('tmremote', 'DEBUG') as logs:
+            self.tell(P.clip_notice(self.NAMES_MAIN))
+            wait_for(lambda: self.lights() == ['main'], what="Main's clip light")
+        self.assertEqual([line.split('tmremote:', 1)[1] for line in logs.output], [
+            'the mixer names what has clipped: Stereo In 19/20, Main, Main, ff090900 (not worked out) '
+            '(22 bytes: 99999999 1000 ff010e00 ff000300 ff000300 ff090900)',
+            'clip light on: main (the mixer named it)'])
+        self.assertEqual(self.link.levels['main'], [0.0, 0.0])
+        self.assertEqual(self.link.clear_clips(), ['main'])
+
+    def test_with_more_meters_the_other_channels_have_clip_lights_too(self):
+        self.start(more_meters=True)
+        wait_for(lambda: all(extra.answered for extra in self.link._extras), what='levels of every channel')
+        self.demo.levels.update({'fx3': (0.25, 1.0), 'aux2': 0.99, 5: 1.0, 'aux9': (0.989, 0.5)})
+        wait_for(lambda: self.lights() == ['in5', 'fx3', 'aux2'], what='three clip lights, in the order of the page')
+        self.demo.levels.update({'fx3': (0.25, 0.5), 'aux2': 0.0, 5: 0.0})
+        wait_for(lambda: self.link.levels.get('fx3') == [0.25, 0.5] and self.link.levels.get('aux2') == 0.0,
+                 what='lower levels')
+        time.sleep(0.6)                                     # the mixer has stopped naming them
+        self.assertEqual(self.lights(), ['in5', 'fx3', 'aux2'])
+        # a channel the mixer names gets its light though its level never showed the clip
+        self.tell(P.clip_notice(self.NAMES_MAIN))
+        wait_for(lambda: self.lights() == ['main', 'in5', 'st19', 'fx3', 'aux2'], what='lights of what the mixer named')
+        self.assertEqual(self.link.levels['st19'], [0.0, 0.0])
+        self.assertEqual(self.link.clear_clips(['fx3', 'st19']), ['st19', 'fx3'])
+        self.assertEqual(self.link.clear_clips(), ['main', 'in5', 'aux2'])
         self.assertEqual(set(self.sent_by_the_bridge()) - {P.HELLO, P.POLL_REQ}, set())
 
     def test_notices_are_not_poll_replies_and_one_of_another_kind_is_only_logged(self):
@@ -1292,6 +1598,87 @@ class ClientNameTest(unittest.TestCase):
         self.assertRegex(default_client_name(), r'^WebRemote[A-Za-z0-9]*$')
         self.assertLessEqual(len(default_client_name()), 24)
 
+    MADE = r'^WebRemote[A-HJ-NP-Z2-9]{4}$'
+    # the folder iOS gives an app, which is where a-Shell keeps a program's files
+    APP_FOLDER = '/private/var/mobile/Containers/Data/Application/%s/Documents'
+
+    def folder(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return tmp.name
+
+    def kept(self, folder):
+        with open(os.path.join(folder, names.NAME_FILE)) as f:
+            return f.read()
+
+    def test_a_device_with_no_name_of_its_own_gets_one_and_keeps_it(self):
+        # every iPad calls itself "localhost" to a program in a-Shell, so that says nothing
+        for host in ('localhost', '', 'localhost.localdomain', 'Localhost-2', 'iPad'):
+            folder = self.folder()
+            name, told = names.choose(folder=folder, hostname=host, places=())
+            self.assertRegex(name, self.MADE, host)
+            self.assertEqual(len(told), 1)
+            self.assertIn('"%s"' % name, told[0])
+            self.assertIn('Menu, Remote Control, Devices', told[0])
+            self.assertEqual(self.kept(folder), name + '\n')
+            # the next run has the same name, and nothing to say about it
+            self.assertEqual(names.choose(folder=folder, hostname=host, places=()), (name, []))
+        self.assertGreater(len({names.made_name(()) for _ in range(6)}), 1)        # drawn, where nothing else tells
+
+    def test_the_same_ipad_gets_the_same_name_again(self):
+        one = self.APP_FOLDER % '0A1B2C3D-1111-4222-8333-444455556666'
+        other = self.APP_FOLDER % '0A1B2C3D-1111-4222-8333-444455556667'
+        self.assertRegex(names.made_name([one]), self.MADE)
+        self.assertEqual(names.made_name([one]), names.made_name(['/somewhere/else', one.lower()]))
+        self.assertNotEqual(names.made_name([one]), names.made_name([other]))
+        # so losing the file changes nothing
+        first = names.choose(folder=self.folder(), hostname='localhost', places=[one])[0]
+        self.assertEqual(names.choose(folder=self.folder(), hostname='localhost', places=[one])[0], first)
+        # nothing of the folder's own number is in the name
+        self.assertNotIn('0A1B', first)
+
+    def test_a_computer_with_a_name_goes_by_it_as_before(self):
+        folder = self.folder()
+        self.assertEqual(names.choose(folder=folder, hostname='studio-pc.lan'), ('WebRemoteStudiopc', []))
+        self.assertEqual(os.listdir(folder), [])                # nothing to keep: the name does not change
+        self.assertEqual(names.choose(), (default_client_name(), []))
+        # with nowhere to keep a name none is made up: the simulator's case
+        self.assertEqual(names.choose(hostname='localhost'), ('WebRemoteLocalhost', []))
+
+    def test_a_given_name_is_cleaned_kept_and_used_from_then_on(self):
+        folder = self.folder()
+        name, told = names.choose("Kim's iPad", folder, hostname='localhost')
+        self.assertEqual(name, 'KimsiPad')
+        self.assertEqual(len(told), 2)
+        self.assertIn('trouble with punctuation', told[0])
+        self.assertIn(names.NAME_FILE, told[1])
+        self.assertEqual(self.kept(folder), 'KimsiPad\n')
+        self.assertEqual(names.choose(folder=folder, hostname='localhost'), ('KimsiPad', []))
+        self.assertEqual(names.choose('KimsiPad', folder, hostname='localhost'), ('KimsiPad', []))
+        # a name with nothing usable in it changes nothing
+        name, told = names.choose("'-,", folder, hostname='localhost')
+        self.assertEqual((name, len(told)), ('KimsiPad', 1))
+        # on a computer with a name of its own, too
+        self.assertEqual(names.choose('FrontOfHouse', folder, hostname='studio-pc')[0], 'FrontOfHouse')
+        self.assertEqual(names.choose(folder=folder, hostname='studio-pc'), ('FrontOfHouse', []))
+        # with nowhere to keep it, it is used for this run
+        self.assertEqual(names.choose('Stage', None), ('Stage', []))
+        # what is in the file is cleaned like any name, and an empty file counts for nothing
+        with open(os.path.join(folder, names.NAME_FILE), 'w') as f:
+            f.write("  Sam's-iPad, stage and a great deal more than fits\n\n")
+        self.assertEqual(names.choose(folder=folder, hostname='studio-pc')[0], 'SamsiPadstageandagreatde')
+        with open(os.path.join(folder, names.NAME_FILE), 'w') as f:
+            f.write('\n')
+        self.assertEqual(names.choose(folder=folder, hostname='studio-pc'), ('WebRemoteStudiopc', []))
+
+    def test_a_name_that_cannot_be_kept_is_not_made_up(self):
+        # or the mixer's list of devices would get a new one with every run
+        missing = os.path.join(self.folder(), 'gone')
+        name, told = names.choose(folder=missing, hostname='localhost')
+        self.assertEqual(name, 'WebRemoteLocalhost')
+        self.assertEqual(len(told), 1)
+        self.assertIn('--name', told[0])
+
 
 class NoAccessTest(unittest.TestCase):
 
@@ -1404,6 +1791,32 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/set', '{"changes": [["x", 1]]}', json_type)[0], 400)
         self.assertEqual(self.request('POST', '/api/set', '{}', json_type)[0], 400)
         self.assertEqual(self.request('POST', '/api/other', '{}', json_type)[0], 404)
+
+    def test_a_page_says_what_it_shows(self):
+        json_type = {'Content-Type': 'application/json'}
+        self.addCleanup(self.link._views.clear)
+        status, body = self.request('POST', '/api/view', json.dumps({'cid': 'p1', 'keys': ['in3', 'main', 'what']}),
+                                    json_type)
+        self.assertEqual((status, json.loads(body)), (200, {'ok': True, 'keys': ['in3', 'main']}))
+        self.request('POST', '/api/view', json.dumps({'cid': 'p2', 'keys': ['aux1']}), json_type)
+        self.request('POST', '/api/view', json.dumps({'cid': 'p1', 'keys': ['in4']}), json_type)
+        with self.link.lock:
+            self.assertEqual(self.link._shown(), frozenset(['in4', 'aux1']))
+        for body in ('not json', '{}', '[]', '{"cid": "p", "keys": "in1"}', '{"cid": 5, "keys": []}',
+                     '{"cid": "", "keys": []}', '{"cid": "p", "keys": [1]}', '{"keys": ["in1"]}',
+                     json.dumps({'cid': 'p', 'keys': ['in1'] * 200}), json.dumps({'cid': 'p' * 41, 'keys': []})):
+            self.assertEqual(self.request('POST', '/api/view', body, json_type)[0], 400, body)
+        body = json.dumps({'cid': 'p3', 'keys': ['in9']})
+        self.assertEqual(self.request('POST', '/api/view', body, {'Content-Type': 'text/plain'})[0], 403)
+        self.assertEqual(self.request('POST', '/api/view', body,
+                                      {'Content-Type': 'application/json', 'Origin': 'http://evil.example'})[0], 403)
+        with self.link.lock:
+            self.assertEqual(self.link._shown(), frozenset(['in4', 'aux1']))
+        # however many pages say so, only so many are kept
+        for n in range(link_module.VIEWS_KEPT + 5):
+            self.link.set_view('page%d' % n, ['in1'])
+        self.assertEqual(len(self.link._views), link_module.VIEWS_KEPT)
+        self.assertIn('page%d' % (link_module.VIEWS_KEPT + 4), self.link._views)
 
     def test_debug_endpoint(self):
         status, body = self.request('GET', '/api/debug')
@@ -1649,6 +2062,7 @@ class FindWithoutMdnsTest(unittest.TestCase):
                 ({'fallback_host': '192.0.2.1'}, "Is this device on the mixer's Wi-Fi?", 0)):
             link = MixerLink(client_name='iPad', **given)
             with mock.patch.object(discover, 'browse', return_value=[]), \
+                    mock.patch.object(discover, 'local_addresses', return_value=['192.0.2.7']), \
                     mock.patch.object(discover, 'ask', return_value=[]), \
                     mock.patch.object(discover, '_knock', return_value=('silent', None, 'no answer')), \
                     mock.patch.object(discover, 'ping', return_value=(False, 'no answer')), \
@@ -1749,6 +2163,177 @@ class AskTheDeviceTest(unittest.TestCase):
                              cwd=ROOT, capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn('Asking 127.0.0.1 itself', out.stdout)
+        self.assertRegex(out.stdout, r'127\.0\.0\.1\s+port %d\s+Band TouchMix \(MicroX16\)' % self.demo.port)
+
+
+class AskAroundTest(unittest.TestCase):
+    """Finding the mixer with no address given, where the question to everyone gets no answer, as
+    on an iPad: the same question, put to each address of this device's own network in turn."""
+
+    NETWORK = [('127.0.0.77', ['127.0.0.9', '127.0.0.1', '127.0.0.5'])]
+
+    def setUp(self):
+        self.demo = DemoMixer()
+        self.addCleanup(self.demo.close)
+
+    def responder(self, **options):
+        fake = FakeResponder(self.demo.port, **options)
+        self.addCleanup(fake.close)
+        return fake
+
+    def test_the_other_addresses_of_this_device_s_network(self):
+        others = discover.neighbours('192.168.40.72')
+        self.assertEqual((len(others), others[0], others[-1]), (253, '192.168.40.1', '192.168.40.254'))
+        self.assertNotIn('192.168.40.72', others)
+        # a network that is wider than that, as some mesh routers make it: the near addresses first
+        wide = discover.neighbours('192.168.40.72', 22)
+        self.assertEqual((len(wide), wide[:253], wide[-1]), (1021, others, '192.168.43.254'))
+        self.assertEqual(len(discover.neighbours('10.0.0.5', 8)), 1021)             # and never more than that
+        self.assertEqual(discover.neighbours('192.168.1.2', 30), ['192.168.1.1'])
+        # only home and stage networks are asked
+        for elsewhere in ('8.8.8.8', '172.32.0.1', '192.169.1.1', '169.254.3.4', '127.0.0.1', 'nonsense', ''):
+            self.assertEqual(discover.neighbours(elsewhere), [], elsewhere)
+        self.assertTrue(discover.private('172.16.4.4') and discover.private('10.9.8.7'))
+        self.assertTrue(discover.same_network('192.168.1.1', '192.168.1.200'))
+        self.assertFalse(discover.same_network('192.168.1.1', '192.168.40.72'))
+        self.assertFalse(discover.same_network('192.168.1.1', 'nonsense'))
+        with mock.patch.object(discover, 'local_addresses', return_value=['192.168.40.72', '8.8.4.4', '192.168.40.72']), \
+                mock.patch.object(discover, '_prefix', return_value=None):
+            self.assertEqual(REAL_OWN_NETWORKS(), [('192.168.40.72', others)])
+        with mock.patch.object(discover, 'local_addresses', return_value=['192.168.40.72', '192.168.41.3']), \
+                mock.patch.object(discover, '_prefix', return_value=22):
+            self.assertEqual(REAL_OWN_NETWORKS(), [('192.168.40.72', wide)])       # one network, not two
+        prefix = discover._prefix('127.0.0.1')              # as far as this system tells
+        self.assertTrue(prefix is None or 1 <= prefix <= 32, prefix)
+
+    def test_asking_each_address_finds_the_one_that_is_a_mixer(self):
+        fake = self.responder()
+        tally = discover.ask_around(self.NETWORK[0][1], port=fake.port)
+        self.assertEqual(tally['mixers'],
+                         [{'ip': '127.0.0.1', 'port': self.demo.port, 'name': 'Band TouchMix', 'model': 'MicroX16'}])
+        self.assertIn(tally['asked'], (2, 3))               # the round ends with the first answer
+        self.assertEqual(tally['failed'], 0)
+        # nothing but the question for the mixer service went out, and from an ordinary port
+        self.assertEqual({question[0] for question in fake.questions}, {('_ds2inet', '_tcp', 'local')})
+        self.assertTrue(all(question[2] != 5353 for question in fake.questions))
+
+    def test_asking_each_address_when_none_is_a_mixer(self):
+        fake = self.responder(style='mute')
+        started = time.time()
+        addresses = ['127.0.0.%d' % n for n in range(1, 40)]
+        tally = discover.ask_around(addresses, wait=0.3, port=fake.port)
+        self.assertEqual((tally['mixers'], tally['asked'], tally['failed']), ([], 39, 0))
+        self.assertLess(time.time() - started, 2)
+        self.assertEqual(len(fake.questions), 1)            # the one address that has something on that port
+        stop = threading.Event()
+        stop.set()
+        self.assertEqual(discover.ask_around(addresses, port=fake.port, stop=stop)['asked'], 0)
+
+    def test_a_device_that_may_not_use_its_network_gives_up_early(self):
+        class NoWay:
+            def __init__(self, *args):
+                pass
+
+            def setblocking(self, flag):
+                pass
+
+            def sendto(self, data, where):
+                raise OSError(errno.EHOSTUNREACH, 'No route to host')
+
+            def recvfrom(self, size):
+                raise BlockingIOError()
+
+            def close(self):
+                pass
+
+        stand_in = mock.Mock(socket=NoWay, AF_INET=socket.AF_INET, SOCK_DGRAM=socket.SOCK_DGRAM)
+        with mock.patch.object(discover, 'socket', stand_in):
+            tally = discover.ask_around(discover.neighbours('192.168.40.72'))
+        self.assertEqual((tally['mixers'], tally['asked'], tally['failed']), ([], 16, 16))
+        self.assertIn('No route to host', tally['error'])
+
+        link = MixerLink(client_name='iPad')
+        with mock.patch.object(discover, 'browse', return_value=[]), \
+                mock.patch.object(discover, 'own_networks', return_value=[('192.168.40.72', ['192.168.40.1'])]), \
+                mock.patch.object(discover, 'ask_around', return_value=tally):
+            self.assertIsNone(link._find())
+        self.assertIn('Local Network', link._nowhere)
+
+    def test_link_finds_the_mixer_with_no_address_given(self):
+        fake = self.responder()
+        link = MixerLink(client_name='iPad')
+        with mock.patch.object(discover, 'MDNS_PORT', fake.port), \
+                mock.patch.object(discover, 'browse', return_value=[]), \
+                mock.patch.object(discover, 'own_networks', return_value=self.NETWORK), \
+                mock.patch.object(discover, 'locate', side_effect=AssertionError('searched the ports')), \
+                self.assertLogs('tmremote', level='INFO') as logs:
+            link.start()
+            self.addCleanup(link.stop, 3.0)
+            wait_for(lambda: online(link), what='link online')
+            self.assertIn('found the mixer at 127.0.0.1: it says its control port is %d' % self.demo.port,
+                          [record.getMessage() for record in logs.records])
+            self.assertEqual(link.status['mixer']['ip'], '127.0.0.1')
+
+            # The next search starts at the address the mixer had: no need to ask everyone again.
+            with mock.patch.object(discover, 'ask_around', side_effect=AssertionError('asked around')):
+                self.assertEqual(link._find(), ('127.0.0.1', self.demo.port))
+
+    def test_link_says_what_it_asked_when_no_mixer_answers(self):
+        link = MixerLink(client_name='iPad')
+        rounds = []
+
+        def nobody(addresses, **options):
+            rounds.append(list(addresses))
+            return {'mixers': [], 'asked': len(addresses), 'failed': 0, 'error': ''}
+
+        with mock.patch.object(discover, 'browse', return_value=[]), \
+                mock.patch.object(discover, 'own_networks',
+                                  return_value=[('192.168.40.72', ['192.168.40.1', '192.168.40.254'])]), \
+                mock.patch.object(discover, 'ask_around', side_effect=nobody), \
+                mock.patch.object(discover, 'ask', side_effect=AssertionError('asked an address nobody gave')), \
+                mock.patch.object(discover, 'find_port', side_effect=AssertionError('searched ports')), \
+                self.assertLogs('tmremote', level='INFO') as logs:
+            pauses = []
+            for _ in range(5):
+                link._next_round = 0.0
+                self.assertIsNone(link._find())
+                pauses.append(link._round_pause)
+            self.assertIsNone(link._find())                 # too soon for another round: nobody is asked
+        self.assertEqual(rounds, [['192.168.40.1', '192.168.40.254']] * 5)
+        self.assertEqual(pauses, [20.0, 40.0, 60.0, 60.0, 60.0])
+        self.assertEqual(link._nowhere, 'no mixer answered on this network (192.168.40.1 to 192.168.40.254). '
+                                        'Is the mixer on, and on the same Wi-Fi as this device? If you know its '
+                                        'address, start again with --host and that address')
+        # in the log once, however often it is found again
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         ['asked 2 addresses (192.168.40.1 to 192.168.40.254) for the mixer service: none answered'])
+        link.reconnect()                                    # someone taps "Check again"
+        self.assertEqual((link._next_round, link._round_pause), (0.0, link_module.ROUND_PAUSE))
+
+    def test_the_mixer_s_own_wifi_address_is_tried_only_from_a_device_that_may_be_on_it(self):
+        # On a home network 192.168.1.1 is likely to be the router, and no business of this program.
+        for mine, tried in ((['192.168.40.72'], False), (['192.168.1.23'], True), ([], True),
+                            (['10.0.0.4', '192.168.1.9'], True)):
+            link = MixerLink(client_name='iPad', fallback_host='192.168.1.1')
+            with mock.patch.object(discover, 'browse', return_value=[]), \
+                    mock.patch.object(discover, 'local_addresses', return_value=mine), \
+                    mock.patch.object(discover, 'ask', return_value=[]) as ask, \
+                    mock.patch.object(discover, 'find_port', return_value=(None, 'unreachable')) as find_port:
+                self.assertEqual(link._find(), ('192.168.1.1', None) if tried else None, mine)
+            self.assertEqual((ask.called, find_port.called), (tried, tried), mine)
+
+    def test_discover_command_asks_around(self):
+        fake = self.responder()
+        out = subprocess.run([sys.executable, '-c',
+                              'import sys; from tmremote import discover, __main__ as m\n'
+                              'discover.MDNS_PORT = %d\n'
+                              'discover.browse = lambda timeout=None: []\n'
+                              'discover.own_networks = lambda: %r\n'
+                              'discover.locate = None\n'
+                              'sys.exit(m.main(["--discover", "--ipad"]))' % (fake.port, self.NETWORK)],
+                             cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn('Asking each of the 3 other addresses of this network (127.0.0.9 to 127.0.0.5)', out.stdout)
         self.assertRegex(out.stdout, r'127\.0\.0\.1\s+port %d\s+Band TouchMix \(MicroX16\)' % self.demo.port)
 
 
@@ -2360,6 +2945,69 @@ class PackagingTest(unittest.TestCase):
                                '--bind', '127.0.0.1', '--http-port', '0'], ROOT)
         wait_for(lambda: 'appears on the mixer as "SamsiPad"' in ''.join(lines), what='cleaned name')
         self.assertIn('trouble with punctuation', ''.join(lines))
+
+    # a-Shell tells a program that the iPad is called "localhost", whatever its name is
+    NAMELESS = ('import socket, sys\n'
+                'from tmremote import __main__ as m\n'
+                'socket.gethostname = lambda: "localhost"\n'
+                'sys.exit(m.main(["--ipad", "--host", "127.0.0.1:%d", "--http-port", "0"] + sys.argv[1:]))\n')
+
+    def test_an_ipad_goes_by_a_name_of_its_own_from_run_to_run(self):
+        demo = DemoMixer()
+        self.addCleanup(demo.close)
+        folder = self.folder()
+
+        def run(*more):
+            before = sum(1 for kind, _ in list(demo.received) if kind == P.HELLO)
+            proc, lines = self.start([sys.executable, '-c', self.NAMELESS % demo.port] + list(more), folder)
+            wait_for(lambda: 'Split View' in ''.join(lines), what='started')
+            wait_for(lambda: sum(1 for kind, _ in list(demo.received) if kind == P.HELLO) > before, what='hello')
+            proc.send_signal(signal.SIGINT)
+            wait_for(lambda: proc.poll() is not None, what='exit')
+            out = ''.join(lines)
+            return re.search(r'appears on the mixer as "(\w+)"', out).group(1), out
+
+        first, out = run()
+        self.assertRegex(first, r'^WebRemote[A-HJ-NP-Z2-9]{4}$')
+        self.assertIn('Menu, Remote Control, Devices', out)         # a new name has to be allowed on the mixer
+        with open(os.path.join(folder, 'tmremote-name.txt')) as f:
+            self.assertEqual(f.read(), first + '\n')
+        second, out = run()
+        self.assertEqual(second, first)
+        self.assertNotIn('Menu, Remote Control, Devices', out)
+        third, out = run('--name', 'Kims-iPad')
+        self.assertEqual(third, 'KimsiPad')
+        self.assertIn('--name is not needed again', out)
+        self.assertEqual(run()[0], 'KimsiPad')
+        said = [P.parse_hello(payload)[0] for kind, payload in list(demo.received) if kind == P.HELLO]
+        self.assertEqual(list(dict.fromkeys(said)), [first, 'KimsiPad'])    # what the mixer was told
+        self.assertEqual(said.count(first), 2)
+
+    def test_the_simulator_keeps_no_name(self):
+        folder = self.folder()
+        proc, lines = self.start([sys.executable, '-c', (self.NAMELESS % 1).replace('"--host", "127.0.0.1:1"', '"--demo"')],
+                                 folder)
+        wait_for(lambda: 'Split View' in ''.join(lines), what='started')
+        self.assertIn('appears on the mixer as "WebRemoteLocalhost"', ''.join(lines))
+        proc.send_signal(signal.SIGINT)
+        wait_for(lambda: proc.poll() is not None, what='exit')
+        self.assertEqual(os.listdir(folder), ['tmremote.log'])
+
+    def test_more_meters_is_a_switch_and_the_demo_shows_what_it_does(self):
+        def debug(lines):
+            conn = http.client.HTTPConnection('127.0.0.1', self.url(lines), timeout=5)
+            self.addCleanup(conn.close)
+            conn.request('GET', '/api/debug')
+            return json.loads(conn.getresponse().read())['meters']
+
+        _, lines = self.start([sys.executable, '-m', 'tmremote', '--demo', '--more-meters', '--bind', '127.0.0.1',
+                               '--http-port', '0'], ROOT)
+        wait_for(lambda: self.url(lines), what='address printed')
+        wait_for(lambda: len(debug(lines)['levels']) == 33, what='levels of every channel')
+        self.assertIn('--more-meters: asking the mixer for the levels of its other channels as well', ''.join(lines))
+        levels = debug(lines)['levels']
+        self.assertTrue(all(0 < side < 1 for side in levels['st17'] + levels['fx1'] + levels['aux7']), levels)
+        self.assertTrue(0 < levels['aux1'] < 1 and levels['aux5'] == 0.0 and levels['pb'] == [0.0, 0.0], levels)
 
     def test_ipad_mode_serves_this_device_only_and_explains_itself(self):
         # on a desktop there is no a-Shell browser to open, so it must fall back to instructions

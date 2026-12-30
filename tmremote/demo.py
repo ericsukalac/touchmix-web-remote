@@ -11,6 +11,7 @@ It is only as good as the notes it was written from. It proves the bridge
 and the UI work together; it cannot prove they match a real mixer.
 """
 import math
+import re
 import socket
 import struct
 import threading
@@ -180,6 +181,21 @@ def build_blocks(name='Demo TouchMix'):
     return blocks
 
 
+def block_numbers(top):
+    """The Type and Instance a real TouchMix-16 (firmware 3.0) gives a block
+    of this name in its settings file. The mixer's meters go by these."""
+    for pattern, kind, instance in (
+            (r'In (\d+)$', 1, lambda n: n - 1), (r'Aux (\d+)$', 2, lambda n: n - 1), (r'Main$', 3, None),
+            (r'Rta Local$', 5, None), (r'DCA (\d+)$', 7, lambda n: n - 1), (r'FX (\d+)$', 8, lambda n: n - 1),
+            (r'Mute (\d+)$', 12, lambda n: n - 1), (r'FX Mute$', 12, lambda n: 8), (r'Global$', 13, None),
+            (r'Stereo In (\d+)/\d+$', 14, lambda n: (n - 17) // 2), (r'2-Trk PB$', 15, None),
+            (r'Aux (\d+)/\d+$', 16, lambda n: (n - 7) // 2), (r'2-Trk Rec$', 18, None)):
+        m = re.match(pattern, top)
+        if m:
+            return kind, instance(int(m.group(1)) if m.groups() else 0) if instance else 0
+    raise ValueError('no numbers known for a block named %r' % top)
+
+
 SETTINGS = '''<?xml version="1.0" encoding="UTF-8"?>
 <DQData Version="1">
   <Data>
@@ -203,18 +219,26 @@ class DemoMixer:
     lively: a band is playing, so the meters move, and now and then the
     snare is hit hard enough to clip.
     meters: which inputs it reports levels for; a real TouchMix-16 does for
-    all sixteen."""
+    all sixteen.
+    others: it also answers for the other channels, asked for by the numbers
+    of their blocks. Whether a real mixer does is what --more-meters is
+    there to find out."""
 
     def __init__(self, name='Demo TouchMix', access='all', host='127.0.0.1', port=0, lively=False,
-                 meters=range(1, 17)):
+                 meters=range(1, 17), others=True):
         self.name = name
         self.access = access
         self.lively = lively
         self.metered = frozenset(meters)
-        self.levels = {}                 # what the meters read: input number -> level, 'main' -> (left, right)
-        self.polls = []                  # the inputs each poll asked for
+        self.others = others
+        # What the meters read, where a test says so: input number -> level, 'main' -> (left, right),
+        # the key of another channel ('st17', 'pb', 'fx1', 'aux1', ...) -> level, or (left, right)
+        self.levels = {}
+        self.polls = []                  # the inputs each poll asked for; None for an entry that asks for something else
+        self.asked = []                  # the entries of each poll, as they came
+        self.numbers = {}                # (Type, Instance) of a block -> the key of its channel
         self._started = time.monotonic()
-        self._main = None                # where Main's fader and mute are, once looked up
+        self._outputs = {}               # where the fader and mute of an output are, once looked up
         self.lock = threading.Lock()
         self.params = {}                 # index -> dict(top, section, name, type, value, text, curve)
         self.order = []                  # [(top, [(section, [index])])] in file order
@@ -305,6 +329,9 @@ class DemoMixer:
             sections = [(section, place(top, section, entries)) for section, entries in effects]
             tops[top] = sections
             self.order.append((top, sections))
+            info = model.classify(top)
+            if info:
+                self.numbers[block_numbers(top)] = info['key']
         for top, _effects, late in blocks:
             if late:
                 # the send block belongs to the Control effect but sits in a later index range
@@ -324,8 +351,9 @@ class DemoMixer:
     def config_xml(self):
         out = ['<?xml version="1.0" encoding="UTF-8"?>', '<Config Version="3.0.9551" Name="UI">']
         with self.lock:
-            for n, (top, sections) in enumerate(self.order):
-                out.append('  <Channel Type="0" Instance="%d" Version="0" Name=%s>' % (n, quoteattr(top)))
+            for top, sections in self.order:
+                out.append('  <Channel Type="%d" Instance="%d" Version="0" Name=%s>'
+                           % (block_numbers(top) + (quoteattr(top),)))
                 for section, ids in sections:
                     out.append('    <Effect Type="26" Instance="0" Version="0" Name=%s>' % quoteattr(section))
                     for i in ids:
@@ -370,7 +398,8 @@ class DemoMixer:
 
     def name_clipped(self, entries):
         """Send every client a clip notice with these entries, as a real
-        mixer does of its own accord: (0xff, k, 1, 0) names input k+1."""
+        mixer does of its own accord: (0xff, k, 1, 0) names input k+1, and
+        (0xff, Instance, Type, 0) the block with those numbers."""
         msg = P.clip_notice(entries)
         for c in list(self.clients):
             try:
@@ -426,23 +455,47 @@ class DemoMixer:
         meter: the scale measured on a real mixer, 2 % of the meter to a decibel."""
         return P.meter_place(db)
 
+    STEREO = ('main', 'st17', 'st19', 'pb', 'rec', 'fx1', 'fx2', 'fx3', 'fx4', 'aux7', 'aux9')
+    OUTPUTS = {'main': 'Main', 'rec': '2-Trk Rec', 'aux7': 'Aux 7/8', 'aux9': 'Aux 9/10'}
+
+    def _output(self, key, t, quieter=5.0):
+        """The level of an output while the band plays: after its fader and mute."""
+        top = self.OUTPUTS.get(key) or 'Aux %s' % key[3:]
+        if top not in self._outputs:
+            mute = [i for i, p in self.params.items() if (p['top'], p['section'], p['name']) == (top, 'Control', 'Mute')]
+            self._outputs[top] = self.find(top, 'Control', 'Fader'), (mute[0] if mute else None)
+        with self.lock:
+            fader, mute = (self.params[i]['value'] if i is not None else 0 for i in self._outputs[top])
+        sides = (0, 1) if key in self.STEREO else (0,)
+        if mute >= 0.5 or fader <= -55:
+            return tuple(0.0 for _ in sides)
+        shift = sum(ord(c) for c in key) % 7 if key != 'main' else 0
+        return tuple(self._meter(fader - quieter + 4 * math.sin(t * 2.3 + side + shift)
+                                 + 2 * math.sin(t * 7.1 + 2 * side + shift)) for side in sides)
+
     def level(self, source):
         """What a meter reads, as a place on the meter from 0 to 1: an input's
-        (by number) before its fader and mute, or Main's ('main') after them."""
+        (by number) before its fader and mute, Main's ('main') after them, or
+        that of another channel, by its key. A stereo channel has two."""
         if source in self.levels:
             return self.levels[source]
+        stereo = source in self.STEREO
         if not self.lively:
-            return (0.0, 0.0) if source == 'main' else 0.0
+            return (0.0, 0.0) if stereo else 0.0
         t = time.monotonic() - self._started
         if source == 'main':
-            if self._main is None:
-                self._main = self.find('Main', 'Control', 'Fader'), self.find('Main', 'Control', 'Mute')
-            with self.lock:
-                fader, mute = (self.params[i]['value'] for i in self._main)
-            if mute >= 0.5 or fader <= -55:
-                return 0.0, 0.0
-            return tuple(self._meter(fader - 5 + 4 * math.sin(t * 2.3 + side) + 2 * math.sin(t * 7.1 + 2 * side))
-                         for side in (0, 1))
+            return self._output('main', t)
+        if isinstance(source, str):
+            if source == 'st17':                 # a laptop playing along, before the channel's fader
+                return tuple(self._meter(-14 + 6 * math.sin(t * 3.1 + side) * math.sin(t * 0.9 + 2 * side))
+                             for side in (0, 1))
+            if source == 'fx1':                  # the reverb the voices are sent to
+                return tuple(self._meter(-24 + 8 * math.sin(t * 1.3 + side) + 3 * math.sin(t * 4.7 + side))
+                             for side in (0, 1))
+            if source == 'rec' or source.startswith('aux'):
+                out = self._output(source, t, quieter=8.0 if source == 'rec' else 11.0)
+                return out if stereo else out[0]
+            return (0.0, 0.0) if stereo else 0.0     # nothing plays there
         if not 1 <= source <= len(INPUT_NAMES) or not INPUT_NAMES[source - 1]:
             return 0.0                   # nothing is plugged in there
         if source == self.CLIPS and (t - self.CLIP_FIRST) % self.CLIP_EVERY < self.CLIP_LASTS and t >= self.CLIP_FIRST:
@@ -450,18 +503,40 @@ class DemoMixer:
         beat = math.sin(t * (1.7 + 0.31 * (source % 5)) + source) * math.sin(t * 5.3 + 2.2 * source)
         return self._meter(-9 - 1.5 * (source % 4) + 13 * beat)
 
+    def _other(self, entry):
+        """The level an entry asks for that is not an input's: (which meter,
+        Instance, Type, 0) of a block. Nothing for what this mixer does not
+        have, which is how a real one answered for inputs it does not have."""
+        which, instance, kind, last = entry
+        key = self.numbers.get((kind, instance))
+        if key is None or last != 0 or re.match(r'in\d+$', key):
+            return 0.0
+        level = self.level(key)
+        sides = {P.METER_LEFT: 0, P.METER_RIGHT: 1} if isinstance(level, tuple) else {P.METER_LEFT: 0}
+        if which not in sides:
+            return 0.0
+        return level[sides[which]] if isinstance(level, tuple) else level
+
     def _poll_reply(self, payload):
         """Main L/R and a level for each entry of the request, as a real mixer answers."""
-        seq, inputs = P.parse_poll_request(payload)
+        seq, entries = P.parse_poll_entries(payload)
+        inputs = P.parse_poll_request(payload)[1]
         self.polls.append(inputs)
+        self.asked.append(entries)
         if any(n is not None and n not in self.metered for n in inputs):
             return None                  # asked for something this mixer does not answer
-        levels = list(self.level('main')) + [self.level(n) if n is not None else 0.0 for n in inputs]
+        if not self.others and any(n is None for n in inputs):
+            return None
+        main = list(self.level('main'))
+        levels = main + [self.level(n) if n is not None else self._other(entry) for n, entry in zip(inputs, entries)]
         reply = P.frame(P.POLL_RESP, struct.pack('<IH%df' % len(levels), seq, 4 * len(levels), *levels))
-        clipping = [n for n, level in zip(inputs, levels[P.METER_FIXED:]) if n is not None and P.meter_clips(level)]
-        if clipping:
-            # a real mixer names what clips in a message of its own, about as often as this
-            reply += P.clip_notice([(0xFF, n - 1, 1, 0) for n in clipping])
+        clipping = set((P.METER_CLIPPED, entry[1], entry[2], 0)
+                       for entry, level in zip(entries, levels[P.METER_FIXED:]) if P.meter_clips(level))
+        # A real mixer names what clips in a message of its own, about as often as this, and Main
+        # once for each side: its settings file has Main as Type 3.
+        names = list(clipping) + [(P.METER_CLIPPED, 0, 3, 0) for side in main if P.meter_clips(side)]
+        if names:
+            reply += P.clip_notice(sorted(names, key=lambda e: (e[2], e[1])))
         return reply
 
     def _serve(self, conn):

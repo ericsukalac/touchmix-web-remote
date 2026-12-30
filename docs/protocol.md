@@ -31,7 +31,7 @@ something is a guess, it says so.
   devices refuse the connection. A search for its port cannot take silence
   to mean that nothing is there.
 
-`tmremote/discover.py` finds the port in three ways, from quick to slow:
+`tmremote/discover.py` finds the mixer in four ways, from quick to slow:
 
 1. The usual mDNS question, sent by multicast to the whole network. Not
    possible from an app on iOS, which may not send multicast without a
@@ -41,9 +41,17 @@ something is a guess, it says so.
    it like the multicast one. This needs the mixer's address but no
    multicast. Checked against Avahi, and a real TouchMix-16 answered it at
    once (seen from an iPad, December 2026).
-3. Connecting: the mixer speaks first, so a port that greets with a hello
+3. With no address given (since 0.1.11): that question sent to every other
+   address of the network this device is on, one small packet each, a few
+   milliseconds apart. Whatever is no mDNS responder ignores it. Only
+   private networks (10.x, 172.16 to 172.31, 192.168.x) are asked, at most
+   1021 addresses, and the addresses nearest this device's own first. A
+   round that finds nothing is repeated after 10 seconds, then 20, 40 and
+   every 60. The address the mixer had last time is asked before a round.
+   Not yet tried against a real mixer from an iPad.
+4. Connecting: the mixer speaks first, so a port that greets with a hello
    message is the one. Ports 22, 23 and 12865, where the mixer runs other
-   services, are never tried.
+   services, are never tried. Only done with an address to go on.
 
 ## Framing
 
@@ -254,6 +262,39 @@ The entry `00 kk 01 00` asks for the level of input kk + 1, measured before
 that input's fader and mute. Main's two levels are after Main's fader and
 mute, and come with every reply, asked for or not.
 
+An entry's second and third bytes are the numbers the mixer's settings file
+gives the channel's block: `<Channel Type="1" Instance="kk">` is input
+kk + 1. Three things say so. The entries for the inputs fit. The lists of
+what has clipped (see Clip notices) name channels the same way, and there
+the numbers of other blocks fit as well. And the official app's unexplained
+entries (below) carry the numbers of the 2-Trk PB block. So an entry is:
+
+```
+u8  which of the block's meters: 00 in every entry seen but one
+u8  the block's Instance
+u8  the block's Type
+u8  00
+```
+
+The blocks of a TouchMix-16 on firmware 3.0, from its settings file:
+
+| Block | Type | Instance | Stereo |
+|-------|------|----------|--------|
+| In 1 to In 16 | 1 | 0 to 15 | no |
+| Aux 1 to Aux 6 | 2 | 0 to 5 | no |
+| Main | 3 | 0 | yes |
+| DCA 1 to DCA 8 | 7 | 0 to 7 | |
+| FX 1 to FX 4 | 8 | 0 to 3 | yes |
+| Mute 1 to Mute 8, FX Mute | 12 | 0 to 8 | |
+| Stereo In 17/18 and 19/20 | 14 | 0 and 1 | yes |
+| 2-Trk PB | 15 | 0 | yes |
+| Aux 7/8 and 9/10 | 16 | 0 and 1 | yes |
+| 2-Trk Rec | 18 | 0 | yes |
+
+"Stereo" is the block's own `Is stereo` parameter. The file has more blocks
+(Rta Local 5, Talkback 10, Global 13, Security 19, Auth 20 and the user
+buttons, 21); they have no meter on the mixer.
+
 A level is a place on the mixer's own meter: 0.0 with nothing lit, 1.0 with
 all of it. Touchmix-Revive took it for a linear amplitude, and so did 0.1.8
 of this project; a real TouchMix-16 says otherwise. With a steady signal
@@ -297,19 +338,53 @@ beside its bars.
 The official app's 52-byte poll has eight entries, for inputs 1 to 8, and
 its reply is 46 bytes: 4 + 2 + 10 levels. The app sends about one poll every
 80 ms and takes turns between three requests: that one, one with no entries
-(Main only), and one with the entries `00 00 0f 00` and `0a 00 0f 00`, which
-nobody has decoded.
+(Main only), and one with the entries `00 00 0f 00` and `0a 00 0f 00`.
+Type 15 (`0f`), Instance 0 is 2-Trk PB, which is stereo. So the third
+request is taken to ask for playback's left and right level, the first byte
+telling the two apart: 00 for the left side, or the only one, and `0a` for
+the right. That reading is a guess that fits; no reply to it has been seen.
 
 This project sends two requests in turn, one every 100 ms: the app's own for
 inputs 1 to 8, and the same message with the entries for inputs 9 to 16
 (`kk` = 8…15). Touchmix-Revive's client does the same, and a TouchMix-16 on
 firmware 3.0.9551 answers it, there and for this project. Nothing else is
-asked: entries past input 16
-gave Touchmix-Revive silence and one value that is no input level, and a
-mixer is no place to try things. If the mixer does not answer the second
-request, the bridge stops sending it for the rest of the run. Before the
-mixer's settings have arrived, and with `--no-meters`, only the first
-request is sent; the poll is also what keeps the session alive.
+asked unless the bridge is started with `--more-meters` (below). If the
+mixer does not answer the second request, the bridge stops sending it for
+the rest of the run. Before the mixer's settings have arrived, and with
+`--no-meters`, only the first request is sent; the poll is also what keeps
+the session alive.
+
+Touchmix-Revive tried entries past input 16 (`00 10 01 00` and up) and got
+silence and one value that is no input level. That fits: there is no block
+of Type 1 with an Instance above 15. The stereo inputs are Type 14.
+
+#### The other channels (`--more-meters`, since 0.1.11, a trial)
+
+With `--more-meters` the bridge also asks for the levels of every other
+block that has a strip on the page: the stereo inputs, 2-Trk PB and Rec, the
+FX returns and the aux outputs. It is off unless asked for, because no real
+mixer has answered these requests yet: they are built from the layout
+above, not copied from the official app, apart from the one for 2-Trk PB.
+
+* An entry is `00 Instance Type 00`; a stereo block gets a second one,
+  `0a Instance Type 00`.
+* A request never has more than eight entries, the size of the app's own.
+  On a TouchMix-16 that makes four: the stereo inputs with 2-Trk PB and Rec
+  (8 entries), FX 1 to 4 (8), Aux 1 to 6 with Aux 7/8 (8), and Aux 9/10 (2).
+* Every other poll is still one for the inputs. The polls between go to the
+  requests whose channels a page is showing (the page says which strips are
+  on screen), and now and then to the others, so that their clip lights
+  are not missed.
+* A request the mixer leaves unanswered 20 times, or that a connection ends
+  on before it was ever answered, is not sent again in that run. A level
+  that is not a number from 0 to 1.5 takes that one channel's meter away
+  for the run. Both are in the log, and under `meters` in `/api/debug`.
+* The log has the first raw reply to each request and, when the session
+  ends, how often each was sent and answered.
+
+What is not known until a mixer has answered: whether it answers at all for
+these blocks, whether `0a` is the right side, and where each level is
+measured (an aux output's is expected after its fader, like Main's).
 
 What a real mixer's replies looked like to a version that read them wrong is
 worth keeping, because it confirms the layout from a second mixer. Up to
@@ -339,39 +414,56 @@ aaaaaaaa 7000  then 112 zero bytes         once, at the start of the session
 99999999 1000  ff000100 ff000200 ff010200 ff020200     three times, 80 ms apart
 ```
 
-The second kind is a list of what has clipped: after the number comes a
-16-bit count of the bytes that follow, then entries of four bytes. `ff kk
-01 00` is input kk + 1, which is that input's entry in a poll with `ff` in
-front. What the entries `ff kk 02 00` name is not known; only input 1 was
-clipping, and Main was not. The first kind has room for 28 such entries or
-for 28 levels, all zero. It may be the same list for another state.
+The second kind is a list of what is clipping: after the number comes a
+16-bit count of the bytes that follow, then entries of four bytes. An entry
+is a poll's entry for that block with `ff` in front: `ff Instance Type 00`
+(see Poll for the numbers). `ff kk 01 00` is input kk + 1, `ff kk 02 00` is
+Aux kk + 1, and `ff 00 03 00` is Main. So the lists above say that input 1
+clipped, and with it the aux outputs it was sent to. The first kind has
+room for 28 such entries or for 28 levels, all zero. It may be the same
+list for another state.
 
-That log stops there, because 0.1.9 wrote down only the first five messages
-it could not read. So it is not known whether the mixer repeats the list
-for as long as its own clip indicator is on, or only while the signal
-clips, nor what it sends when Clear Clip is pressed on the mixer or in
-QSC's app. No parameter change came from the mixer in that session, so
-Clear Clip, if it was pressed, does not show as one. Touchmix-Revive found in
-the official app's code that the mixer sends 8.3 actions with the codes 10,
-14, 15, 18, 28, 29, 31, 34, 43 and 45, some of them for "alerts, clear
-clips and so on", not decoded.
+A log of 0.1.10 shows the rest. With Main driven into clipping:
 
-What this project does with it, since 0.1.10:
+```
+99999999 0800  ff000300 ff000300           19 times in 1.5 s, about 80 ms apart
+```
 
-* An input gets its clip light on the page when its level lights the
-  meter's last segment, or when the mixer names it in such a list and had
-  not named it in the half second before. A light stays on until someone
-  clears it on the page.
+* Main is named twice, once for each side. Both of Main's levels stood at
+  the top of the meter at the time.
+* The list comes only while something clips. After those 1.5 seconds the
+  mixer sent no such message, and nothing else either, for the 31 seconds
+  the session went on, though its own clip indicator stays lit until
+  cleared.
+* So nothing is sent when Clear Clip is pressed, on the mixer or in QSC's
+  app: every device keeps its own clip lights and clears its own.
+* The list does not name everything whose level is at the top. In that
+  session an input's level reached 1.0 as well and only Main was named. So
+  a clip light cannot go by the lists alone.
+
+Touchmix-Revive found in the official app's code that the mixer sends 8.3
+actions with the codes 10, 14, 15, 18, 28, 29, 31, 34, 43 and 45, some of
+them for "alerts, clear clips and so on", not decoded. None has arrived in
+this project's sessions.
+
+What this project does with it:
+
+* A channel with a meter on the page gets its clip light when its level
+  lights the meter's last segment, or when the mixer names it in such a
+  list and had not named it in the half second before. A light stays on
+  until someone clears it on the page. Since 0.1.11 that goes for Main as
+  for the inputs, and with `--more-meters` for the other channels.
 * A name that merely stays in the list does not bring back a light that was
-  cleared on the page. Otherwise a mixer that repeats the list would keep
-  the light on for good.
-* Clearing is the page's own business. Nothing is sent to the mixer: the
-  parameters `Global > Misc Input > Clear clip` and `Clear solo` exist in
-  the settings file, but what the mixer expects in them is not known, and a
-  mixer is no place to find out by trying.
-* The log has every change of the list, a line when the lists stop (how
-  many came, over how long), and any 8.3 or other unused message by its
-  kind, size and numbers. Text in such a message is never logged.
+  cleared on the page, or a signal that goes on clipping would keep the
+  light on while someone is trying to clear it.
+* Clearing is the page's own business, as it is each device's with QSC's
+  app. Nothing is sent to the mixer. (The parameters `Global > Misc Input >
+  Clear clip` and `Clear solo` exist in the settings file; nothing here
+  needs them.)
+* The log has every change of the list, by the blocks' names ("In 12, Aux
+  1"), a line when the lists stop (how many came, over how long), and any
+  8.3 or other unused message by its kind, size and numbers. Text in such a
+  message is never logged.
 
 ## Values on the wire
 
@@ -415,18 +507,16 @@ this project.
 ## Not known
 
 * What message 2.2 means.
-* How the meters of anything but Main and inputs 1 to 16 are asked for: the
-  aux outputs, the stereo inputs, playback, the FX returns. The official
-  app's third request (see Poll) probably belongs here.
+* Whether a real mixer answers for the meters of anything but Main and
+  inputs 1 to 16, asked for by the numbers of their blocks, and whether
+  `0a` in an entry's first byte is a stereo block's right side (see Poll).
+  A log made with `--more-meters` would show both.
 * Whether a level can go above 1.0.
-* Whether the mixer repeats its list of clipped channels until Clear Clip,
-  what the entries with a 2 in third place name, what the message numbered
-  `0xaaaaaaaa` is, and what Clear Clip sends (see Clip notices). A log made
-  with 0.1.10 of a clip followed, some seconds later, by Clear Clip on the
-  mixer would show the first and the last.
-* How a client clears the mixer's clip indicators, and its cues, in one go.
-  The page's Clear cue switches off each cue that is on, one parameter
-  each; its Clear clip does not reach the mixer.
+* What the message numbered `0xaaaaaaaa` is (see Clip notices).
+* How a client clears the mixer's own clip indicators, and its cues, in one
+  go. The page's Clear cue switches off each cue that is on, one parameter
+  each; its Clear clip is for the page's lights, as the mixer's is for the
+  mixer's.
 * Why a real mixer once answered with a reply that held no levels (seen by
   0.1.7 as an empty list, with one input at full level, and not by 0.1.8).
 * What message 9.1 is on this mixer. One arrived in a session; Touchmix-Revive

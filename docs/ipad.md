@@ -65,6 +65,9 @@ it out.
 * Drag the small slider under a channel's name sideways to pan it. It moves
   at half the speed of your finger and catches at the centre. (New in
   version 0.1.5.)
+* Touch a fader or a pan slider and it becomes the selected one: it turns
+  white, its strip gets a white edge, and the arrows at the right of the
+  Main fader move it in small steps. (For pan: new in version 0.1.11.)
 * The small lights under that are the ones on the mixer's own strips: 48 for
   phantom power, G for the gate, C for the compressor, PB when the channel
   plays a recorded track. Main and the auxes have L for the limiter and AF
@@ -129,9 +132,12 @@ could set a level nobody intended.
    python3 tmremote.pyz --ipad
    ```
 
-   That is for the mixer's own Wi-Fi. If the mixer has instead joined your
-   home or venue network, add its address, which the mixer shows in its
-   network settings (yours in place of `192.168.0.50`):
+   Since version 0.1.11 that is all, on the mixer's own Wi-Fi and on a home
+   or venue network the mixer has joined: the remote looks for the mixer
+   among the addresses of the network the iPad is on. (New, and not yet
+   tried on a real iPad.) If it does not find the mixer, add the mixer's
+   address, which the mixer shows in its network settings (yours in place
+   of `192.168.0.50`):
 
    ```sh
    python3 tmremote.pyz --ipad --host 192.168.0.50
@@ -140,8 +146,9 @@ could set a level nobody intended.
 3. The iPad asks whether a-Shell may find and connect to devices on your
    local network. Choose **Allow**. (If it was refused by accident: Settings →
    Privacy & Security → Local Network, switch a-Shell on.)
-4. The page first says it is looking for the mixer. Normally that takes a
-   few seconds. If the mixer does not tell where its control port is, the
+4. The page first says it is looking for the mixer, and that it is asking
+   the other addresses of the network. Normally that takes a few seconds.
+   With `--host`, if the mixer does not tell where its control port is, the
    page says "Searching the ports of" its address, with a percentage; that
    can take a few minutes, and it is fine to wait.
 5. Once it has found the mixer it shows the mixer's channels, with an orange
@@ -154,6 +161,23 @@ could set a level nobody intended.
    **Devices**. Find the name the orange bar mentions (it starts with
    `WebRemote`), select it and switch on its access. Then tap **Check again**
    on the iPad. The orange bar goes away.
+
+   **The name.** Since version 0.1.11 each iPad has a name of its own on
+   the mixer, `WebRemoteiPad` and four letters or digits, such as
+   `WebRemoteiPadC7AM`. a-Shell prints it at the start. It stays the same
+   from then on (it is kept in the file `tmremote-name.txt` next to
+   `tmremote.pyz`), so the mixer can give each iPad its own rights. Before
+   0.1.11 every iPad was called `WebRemoteLocalhost`. **If you used an
+   older version:** the new name is new to the mixer, so you get View only
+   once more and allow the new name as above. Or keep the old name and its
+   rights by starting once with a name of your choosing:
+
+   ```sh
+   python3 tmremote.pyz --ipad --name WebRemoteLocalhost
+   ```
+
+   A name given this way is remembered; it is not needed again. Letters and
+   digits only.
 6. Now compare with the mixer's screen before trusting it:
    * move a fader on the iPad and watch it move on the mixer;
    * move one on the mixer and watch the iPad;
@@ -181,15 +205,37 @@ could set a level nobody intended.
    red too. Tap the light to put it out, or **Clear clip** at the right
    for all of them. This clears the lights on this page only: the clip
    indicators on the mixer and in QSC's app are cleared there, as before.
-   Say what you see: whether the light comes on when the mixer's own does,
-   and whether it ever comes back by itself after you cleared it.
-10. **Try the panel at the right of the Main fader** (version 0.1.10 or
-    newer, amplifiers off). Touch a fader: its cap gets a white edge and
-    its name appears at the top of the panel. **▲** and **▼** now move
-    that fader by 1 dB a tap, or by 0.1 dB with **Fine** on. **FX Mute**
-    mutes the effects, like the FX mute on the mixer. **Clear cue**
-    switches off every cue that is on. Compare each with the mixer's own
-    screen.
+   That is how the mixer works: it tells nobody when Clear Clip is pressed,
+   so every device clears its own. On a real mixer the lights came on with
+   the mixer's own, and a light that was cleared stayed out.
+10. **Try the panel at the right of the Main fader** (amplifiers off).
+    Touch a fader: it turns white, its strip gets a white edge and its
+    name appears at the top of the panel. **▲** and **▼** now move that
+    fader by 1 dB a tap, or by 0.1 dB with **Fine** on. Touch a pan slider
+    instead and the arrows turn to **▶** and **◀**: they move the pan by 5
+    a tap, or by 1 with **Fine** (new in version 0.1.11). **FX Mute** mutes
+    the effects, like the FX mute on the mixer. **Clear cue** switches off
+    every cue that is on. The fader arrows, FX Mute and Clear cue have been
+    compared with a real mixer's own screen; the arrows on pan have not.
+11. **Meters for the other channels, as a trial** (version 0.1.11,
+    amplifiers off). Stop the remote (`q` and Return at the command line)
+    and start it with one more word:
+
+    ```sh
+    python3 tmremote.pyz --ipad --more-meters
+    ```
+
+    The stereo inputs, 2-track playback and record, the FX returns and the
+    aux outputs now get a meter and a clip light as well, with two bars
+    where the channel is stereo. This asks the mixer for levels in a way
+    that follows from how it numbers its channels but that no real mixer
+    has been asked yet, which is why it is not on by itself. It changes no
+    setting on the mixer. If the mixer does not answer for some channels,
+    those simply get no meter and the rest carries on. What helps: put a
+    signal through a stereo input, an FX return and an aux output, compare
+    the bars with QSC's app (do they move alike, are left and right the
+    right way round), then stop the remote and send `tmremote.log`.
+    Without `--more-meters` the remote asks the mixer nothing new.
 
 ## While mixing
 
@@ -253,6 +299,7 @@ Common cases:
 | Text appears but no mixer page | An old version: 0.1.0 could not open the page. Download again (step 2). If it still happens, a-Shell prints an address after a few seconds: follow what it says there, and send the log. |
 | The page opens but never connects, even with `--demo`, and a-Shell keeps printing `mixer link failed` | Versions before 0.1.2 did this on the iPad. Close a-Shell, open it again, download again (step 2) and check that `python3 tmremote.pyz --version` prints 0.1.2 or newer. |
 | "nothing answers at …" although the mixer is on and at that address | Versions before 0.1.3 said this about a real mixer. Close a-Shell, open it again, download again (step 2) and check that `python3 tmremote.pyz --version` prints 0.1.3 or newer. |
+| "no mixer answered on this network" | The remote asked every address of the iPad's network and none was a mixer. Is the mixer on, and on the same Wi-Fi as the iPad? It asks again by itself after a while; **Check again** on the page asks at once. If the mixer is there and still not found, use `--host` (step 4.2) and send the log. |
 | "nothing answers at 192.168.1.1" | The iPad is not on the mixer's Wi-Fi. If the mixer has joined another network, use `--host` (step 4.2). |
 | "this device cannot connect to … at all" | Wi-Fi is off, or a-Shell was not allowed onto the local network (step 4.3). |
 | "Searching the ports of …" with a percentage | The mixer did not say where its control port is, so every port is tried. Let it run; it can take a few minutes. |
@@ -261,6 +308,8 @@ Common cases:
 | "no TouchMix found at 192.168.1.1" | Something is at that address, but not the mixer: typically a home router. The mixer has joined that network and has another address; use `--host` as above. |
 | It keeps saying "Looking for the mixer" and "no TouchMix found" | The search went through every port without finding the mixer. Tap the mixer name, then **Reload from mixer** to search again, and send the log. |
 | "View only" does not go away | The name has to be allowed on the mixer itself (step 4.5), then **Check again**. |
+| "View only" after updating to 0.1.11, where it worked before | The iPad now has a name of its own, which the mixer has not seen. Allow the new name on the mixer, or go back to the old one with `--name WebRemoteLocalhost` (step 4.5). |
+| With `--more-meters`: no bars on some of the other channels | The mixer did not answer for them, or answered with something that is no level, so the remote left them out. Tap the mixer name: the Connection panel says which under `meters`. Send a screenshot of that, or the log. |
 | The page is blank after coming back to a-Shell | Close a-Shell and start again. |
 | The faders move here but not on the mixer, or the wrong thing moves | Stop and report it. That is exactly what the first test is for. |
 

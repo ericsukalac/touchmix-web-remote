@@ -17,6 +17,7 @@ import time
 import zlib
 
 from . import discover, model, protocol as P
+from .names import default_client_name, safe_client_name      # noqa: F401 (where they used to be)
 
 log = logging.getLogger('tmremote')
 
@@ -31,6 +32,8 @@ SILENCE_TIMEOUT = 8.0      # no data at all for this long: the link is dead
 RETRY_DELAY = 2.0
 SCAN_PAUSE = 30.0          # after a port scan that found nothing, wait this long before the next,
 SCAN_PAUSE_MAX = 300.0     # twice as long each time, up to this
+ROUND_PAUSE = 10.0         # after asking every address of the network for nothing, wait this long before the next round,
+ROUND_PAUSE_MAX = 60.0     # twice as long each time, up to this
 NOTE_AGAIN = 600.0         # the same finding about the search is logged again after this long
 CHANGES_EVERY = 2.0        # the log sums up what was changed this often, while anything changes
 CHANGES_SHOWN = 8          # controls named in one such line
@@ -43,22 +46,15 @@ METER_SIGNAL = 0.5 / P.METER_SEGMENTS    # the mixer's meter lights its first se
 METER_LOG_EVERY = 30.0     # while there is signal, the log notes the highest levels this often
 POLLS_KEPT = 64            # polls whose answer is still waited for
 ODD_LOGGED = 5             # poll replies that could not be read, given in the log per session
+EXTRA_MAX = 1.5            # a level asked for with --more-meters is 0 to 1; one above this is no place on a meter
+EXTRA_KINDS = ('input', 'pb', 'rec', 'fx', 'bus')    # the channels --more-meters asks for, besides the inputs
+EXTRA_UNSEEN = 8           # every so many of those requests, one goes to channels that no page is showing
+VIEW_KEPT = 30.0           # a page says what it shows every 10 s or so; after this long it is taken to be gone
+VIEWS_KEPT = 32            # pages whose view is kept
 CLIP_QUIET = 0.5           # the mixer names what clips every 80 ms or so; this long without is the end of a run
 NOTICE_LINES = 60          # log lines for the lists of a session's clip notices
 OTHER_LOGGED = 20          # log lines for messages of one kind that the bridge has no use for, per session
 EVENTS_KEPT = 2000         # events waiting for one browser; more than this and it has stopped reading
-
-
-def safe_client_name(name):
-    """A device name the mixer accepts. QSC warns that apostrophes, dashes and
-    commas in a remote device's name cause errors, so only letters and digits
-    are kept."""
-    return re.sub(r'[^A-Za-z0-9]', '', name)[:24]
-
-
-def default_client_name():
-    host = socket.gethostname().split('.')[0]
-    return safe_client_name('WebRemote' + host[:1].upper() + host[1:]) or 'WebRemote'
 
 
 class Subscriber:
@@ -107,6 +103,22 @@ class Subscriber:
             return 'meters', data
 
 
+class Extra:
+    """One more meter request (--more-meters): the entries that ask for the
+    levels of some channels other than the inputs, by the numbers the mixer's
+    settings file gives their blocks (see protocol.py)."""
+
+    def __init__(self, title, channels):
+        self.title = title                   # the names of the blocks, for the log
+        self.channels = channels             # [(channel key, its entries)]: one entry, or two for left and right
+        self.entries = [entry for _, entries in channels for entry in entries]
+        self.keys = frozenset(key for key, _ in channels)
+        self.asked = self.answered = 0       # in this session
+        self.before = 0                      # poll replies there had been when it was first sent
+        self.last = 0                        # the turn it was last sent in
+        self.off = None                      # why it is no longer sent, once it is not
+
+
 class MixerLink:
     """The session with the mixer, on a thread of its own.
 
@@ -116,10 +128,12 @@ class MixerLink:
     breaks on exactly those versions."""
 
     def __init__(self, host=None, port=None, client_name=None, dump_config=None, fallback_host=None,
-                 meters=True):
+                 meters=True, more_meters=False):
         """host: the mixer's address, if known. fallback_host: where to look
-        when no address was given and discovery finds nothing. meters: show
-        levels, and ask the mixer for those of inputs 9 to 16 as well."""
+        when no address was given and nothing on this device's network
+        answers. meters: show levels, and ask the mixer for those of inputs
+        9 to 16 as well. more_meters: also ask for the levels of the other
+        channels, which no real mixer has been seen to answer yet."""
         self._thread = threading.Thread(target=self.run, name='mixer-link', daemon=True)
         self.host, self.port, self.fallback_host = host, port, fallback_host
         self.client_name = client_name or default_client_name()
@@ -136,7 +150,8 @@ class MixerLink:
                       'clip_notices': 0, 'clip_notice': None, 'unasked': 0, 'unasked_reply': None}
 
         self.meters = bool(meters)
-        self.levels = {}             # channel key -> level, 0 to 1 on the mixer's meter; 'main' -> [left, right]
+        self.more = self.meters and bool(more_meters)
+        self.levels = {}             # channel key -> level, 0 to 1 on the mixer's meter; [left, right] for a stereo one
         self._inputs = frozenset()   # the numbers of the mixer's inputs, from its settings
         self._more_off = None        # why inputs 9 to 16 are no longer asked for, once they are not
         self._polls = {}             # sequence number -> which of P.METER_BANKS that poll asked for
@@ -145,6 +160,14 @@ class MixerLink:
         self._replies_before = 0     # poll replies there had been when inputs 9 to 16 were first asked for
         self._odd_logged = 0
         self._peaks = {}             # for the log: channel key -> [highest levels] since they were last told
+        self._turn = 0               # polls sent this session,
+        self._bank_turn = 0          # and those of them that asked for inputs
+        self._extras = []            # the requests of --more-meters, for this session's settings
+        self._extras_off = {}        # entries of such a request -> why it is not sent again in this run
+        self._left_out = {}          # channel key -> why its level is not shown in this run
+        self._views = {}             # page id -> (the channels it shows, when it said so)
+        self._order = {}             # channel key -> its place on the page
+        self._block_keys = {}        # (Type, Instance) of a block of the settings -> channel key
 
         self.clips = set()           # keys of the channels whose clip light is on, until a page clears it
         self._named = {}             # channel key -> when the mixer last named it in a clip notice
@@ -161,8 +184,12 @@ class MixerLink:
         self._send_lock = threading.Lock()
         self._poll_seen = False      # this session has had a poll reply
         self._last_port = None       # where the mixer was last time
+        self._last_host = None
         self._next_scan = 0.0
         self._scan_pause = SCAN_PAUSE
+        self._next_round = 0.0
+        self._round_pause = ROUND_PAUSE
+        self._nowhere = ''           # why the last search had nothing to go on
         self._noted = {}             # what the search has reported -> when
         self._changes = self._no_changes()      # for the log: who changed what since it was last told
         self._heard = collections.OrderedDict() # for the log: what the mixer reported that the page does not use
@@ -199,6 +226,8 @@ class MixerLink:
                 'layout': self.layout.layout if self.layout else None,
                 'values': {str(k): v for k, v in self.layout.values.items()} if self.layout else {},
                 'metered': self._metered(), 'meters': self.levels, 'clips': self._clips_shown(),
+                # with --more-meters the page is to say which strips it shows
+                'view': any(extra.off is None for extra in self._extras),
                 'meter': {'segments': P.METER_SEGMENTS, 'zero': P.METER_ZERO, 'db': P.METER_DB}}
 
     def _metered(self):
@@ -208,7 +237,32 @@ class MixerLink:
         metered = {'main': 2} if any(ch['key'] == 'main' for ch in self.layout.layout['channels']) else {}
         for bank in self._banks():
             metered.update(('in%d' % n, 1) for n in P.METER_BANKS[bank] if n in self._inputs)
+        for extra in self._extras:
+            if extra.off is None:
+                metered.update((key, len(entries)) for key, entries in extra.channels if key not in self._left_out)
         return metered
+
+    def set_view(self, page, keys):
+        """A page says which channels it is showing. With --more-meters the
+        levels of those are asked for often, and of the others now and then.
+        Returns the channels of these that the bridge knows."""
+        with self.lock:
+            known = frozenset(key for key in keys if key in self._order)
+            self._views.pop(page, None)
+            while len(self._views) >= VIEWS_KEPT:
+                del self._views[min(self._views, key=lambda p: self._views[p][1])]
+            self._views[page] = (known, time.monotonic())
+            return sorted(known)
+
+    def _shown(self):
+        """The channels some page shows now, or None when no page has said.
+        Call with the lock held."""
+        now = time.monotonic()
+        for page in [page for page, (_, at) in self._views.items() if now - at > VIEW_KEPT]:
+            del self._views[page]
+        if not self._views:
+            return None
+        return frozenset().union(*(keys for keys, _ in self._views.values()))
 
     def _publish(self, event, data):
         """Call with self.lock held."""
@@ -355,6 +409,7 @@ class MixerLink:
     def reconnect(self):
         """Drop the session; the run loop connects again and reloads everything."""
         self._next_scan, self._scan_pause = 0.0, SCAN_PAUSE      # someone is waiting: look properly
+        self._next_round, self._round_pause = 0.0, ROUND_PAUSE
         self._kick.set()
         self._close_socket()
 
@@ -388,9 +443,23 @@ class MixerLink:
                 more = 'not asked for: the mixer has no such inputs'
             else:
                 more = 'asked for'
+            if not self.more:
+                others = 'not asked for: that is tried only when started with --more-meters'
+            elif self.layout is None:
+                others = 'not asked for until the mixer has sent its settings'
+            else:
+                others = [{'channels': extra.title,
+                           'state': 'asked for' if extra.off is None else 'no longer asked for: ' + extra.off,
+                           'asked_this_session': extra.asked, 'answered_this_session': extra.answered,
+                           'left_out': {key: self._left_out[key] for key in self._in_order(extra.keys)
+                                        if key in self._left_out}}
+                          for extra in self._extras]
+            shown = self._shown()
             # In the order someone looking into the meters needs it: the page shows the top of this.
             meters = {'shown': self.meters,
                       'inputs_9_to_16': more,
+                      'other_channels': others,
+                      'on_the_pages_now': self._in_order(shown) if shown is not None else 'no page has said',
                       'asked_this_session': {'1-8': self._asked[0], '9-16': self._asked[1]},
                       'answered_this_session': {'1-8': self._answered[0], '9-16': self._answered[1]},
                       'replies_not_understood': d['poll_odd'],
@@ -427,11 +496,31 @@ class MixerLink:
         return (0,)
 
     def _ask(self, seq):
-        """The inputs the poll numbered `seq` asks for. Noted, for the answer
-        tells only the number."""
+        """The poll numbered `seq`, as the message to send. What it asks for
+        is noted, for the answer tells only the number.
+
+        The inputs take turns, 1 to 8 and 9 to 16. With --more-meters every
+        other poll is for the other channels instead, as far as a page shows
+        any of them: see _next_extra."""
         with self.lock:
+            self._turn += 1
+            self._polls.pop(seq - POLLS_KEPT, None)
+            extra = self._next_extra() if self._extras and self._turn % 2 == 0 else None
+            if extra is not None and extra.answered == 0:
+                if extra.asked == 0:
+                    extra.before = self.debug['poll_replies']
+                elif extra.asked >= METER_GIVE_UP \
+                        and self.debug['poll_replies'] - extra.before >= METER_GIVE_UP // 2:
+                    self._give_up_extra(extra, 'the mixer gave no usable answer to %d requests' % extra.asked)
+                    extra = None
+            if extra is not None:
+                extra.asked += 1
+                extra.last = self._turn
+                self._polls[seq] = extra
+                return P.poll_entries(seq, extra.entries)
             banks = self._banks()
-            bank = banks[seq % len(banks)]
+            self._bank_turn += 1
+            bank = banks[self._bank_turn % len(banks)]
             if bank and self._answered[1] == 0:
                 if self._asked[1] == 0:
                     self._replies_before = self.debug['poll_replies']
@@ -441,9 +530,66 @@ class MixerLink:
                     self._give_up('the mixer gave no usable answer to %d requests' % self._asked[1])
                     bank = 0
             self._polls[seq] = bank
-            self._polls.pop(seq - POLLS_KEPT, None)
             self._asked[bank] += 1
-            return P.METER_BANKS[bank]
+            return P.poll(seq, P.METER_BANKS[bank])
+
+    def _next_extra(self):
+        """The request of --more-meters whose turn it is, or None when this
+        poll is better spent on the inputs. Call with the lock held.
+
+        The one that was sent longest ago, among those with a channel that a
+        page is showing. Every EXTRA_UNSEEN-th time, and whenever no page has
+        said what it shows, among all of them: a clip light has to come on
+        for a channel nobody is looking at, and the log should have every
+        channel's levels."""
+        live = [extra for extra in self._extras if extra.off is None]
+        shown = self._shown()
+        if shown is not None and (self._turn // 2) % EXTRA_UNSEEN:
+            live = [extra for extra in live if extra.keys.intersection(shown)]
+        return min(live, key=lambda extra: extra.last) if live else None
+
+    def _build_extras(self, layout):
+        """The requests of --more-meters for a mixer with these settings: its
+        channels other than the inputs, a group of the page at a time, at
+        most P.METER_ENTRIES entries to a request."""
+        if not self.more:
+            return []
+        groups = collections.OrderedDict()
+        for ch in layout.layout['channels']:
+            key = ch['key']
+            if key == 'main' or ch['group'] == 'in' or ch['kind'] not in EXTRA_KINDS \
+                    or key not in layout.ids or 'f' not in ch['strip']:
+                continue                    # Main comes with every answer; no fader, no meter beside it
+            entries = P.block_entries(layout.ids[key], layout.stereo.get(key, False))
+            groups.setdefault(ch['group'], []).append((key, entries))
+        extras = []
+        for channels in groups.values():
+            batches = [[]]
+            for key, entries in channels:
+                if sum(len(e) for _, e in batches[-1]) + len(entries) > P.METER_ENTRIES:
+                    batches.append([])
+                batches[-1].append((key, entries))
+            for batch in batches:
+                extra = Extra(', '.join(layout.blocks[layout.ids[key]] for key, _ in batch), batch)
+                extra.off = self._extras_off.get(tuple(extra.entries))
+                extras.append(extra)
+        return extras
+
+    def _give_up_extra(self, extra, why, tell_page=True):
+        """Stop sending a request of --more-meters until the program is
+        started again. Call with the lock held."""
+        extra.off = self._extras_off[tuple(extra.entries)] = why
+        log.warning('levels of %s (--more-meters): %s. Not asking for them again in this run', extra.title, why)
+        if tell_page and self.layout is not None:
+            self._publish('init', self._snapshot())      # the page takes those meters away
+
+    def _leave_out(self, key, why):
+        """Show no level for a channel whose answer is not one. Call with the lock held."""
+        self._left_out[key] = why
+        name = self.layout.blocks.get(self.layout.ids.get(key), key) if self.layout is not None else key
+        log.warning('level of %s (--more-meters): %s. Its meter is left out in this run', name, why)
+        if self.layout is not None:
+            self._publish('init', self._snapshot())
 
     def _give_up(self, why, tell_page=True):
         """Stop asking for inputs 9 to 16 until the program is started again.
@@ -477,7 +623,10 @@ class MixerLink:
             d['poll_sizes'][len(payload)] += 1
             d['poll_reply'] = payload
             bank = self._polls.pop(seq, None)
-            if bank is None and len(self._banks()) == 1:
+            if isinstance(bank, Extra):
+                self._take_extra(bank, levels, payload)
+                return
+            if bank is None and len(self._banks()) == 1 and not self._extras:
                 bank = 0                    # only one thing is asked for, so this answers it
             inputs = P.METER_BANKS[bank] if bank is not None else ()
             if not inputs or len(levels) != P.METER_FIXED + len(inputs) \
@@ -500,21 +649,71 @@ class MixerLink:
             for n, level in zip(inputs, levels[P.METER_FIXED:]):
                 if n in self._inputs:
                     new['in%d' % n] = P.meter_level(level)
-            clipping = []
-            for key in ['main'] + ['in%d' % n for n in inputs if n in self._inputs]:
-                now = new[key] if key == 'main' else [new[key]]
-                if max(now) >= METER_SIGNAL:
-                    self._peaks[key] = [max(pair) for pair in zip(self._peaks.get(key, now), now)]
-                if any(P.meter_clips(v) for v in now):
-                    clipping.append(key)
-            self._set_levels(new)
-            self._latch(clipping, 'its level reached the top of the meter')
+            self._show_levels(new, ['main'] + ['in%d' % n for n in inputs if n in self._inputs])
+
+    def _show_levels(self, new, keys):
+        """Take `new` as the levels. Of `keys`, the ones that just came in,
+        note the highest for the log and light the clip light of each that
+        stands at the top of the meter. Call with the lock held."""
+        clipping = []
+        for key in keys:
+            now = new[key] if isinstance(new[key], list) else [new[key]]
+            if max(now) >= METER_SIGNAL:
+                self._peaks[key] = [max(pair) for pair in zip(self._peaks.get(key, now), now)]
+            if any(P.meter_clips(v) for v in now):
+                clipping.append(key)
+        self._set_levels(new)
+        self._latch(clipping, 'its level reached the top of the meter')
+
+    def _take_extra(self, extra, levels, payload):
+        """The answer to a request of --more-meters. Call with the lock held.
+
+        It has to have Main's two levels and one for each entry. A channel
+        whose answer is no place on a meter loses its meter for this run,
+        and the log says what came instead: that is what there is to learn."""
+        d = self.debug
+        if len(levels) != P.METER_FIXED + len(extra.entries) \
+                or not all(math.isfinite(v) and 0 <= v <= METER_MAX for v in levels[:P.METER_FIXED]):
+            d['poll_odd'] += 1
+            d['poll_odd_reply'] = payload
+            if self._odd_logged < ODD_LOGGED:
+                self._odd_logged += 1
+                log.debug('poll reply not understood (%d bytes, asked for %s): %s', len(payload), extra.title,
+                          self._reply_text(payload))
+            return
+        extra.answered += 1
+        if extra.answered == 1:
+            log.info('the mixer answers for more levels (--more-meters): %s', extra.title)
+            log.debug('that first answer, Main left and right and then %s: %s',
+                      ', '.join('%s%s' % (key, ' left and right' if len(entries) > 1 else '')
+                                for key, entries in extra.channels), self._reply_text(payload))
+        new = dict(self.levels)
+        new['main'] = [P.meter_level(levels[0]), P.meter_level(levels[1])]
+        came, at = ['main'], P.METER_FIXED
+        for key, entries in extra.channels:
+            values = levels[at:at + len(entries)]
+            at += len(entries)
+            if key in self._left_out:
+                continue
+            if not all(math.isfinite(v) and 0 <= v <= EXTRA_MAX for v in values):
+                new.pop(key, None)
+                self._leave_out(key, 'the mixer answered %s, which is no place on its meter'
+                                % ' and '.join('%g' % v for v in values))
+                continue
+            shown = [P.meter_level(v) for v in values]
+            new[key] = shown if len(shown) > 1 else shown[0]
+            came.append(key)
+        if extra.keys.issubset(self._left_out) and extra.off is None:
+            self._give_up_extra(extra, 'none of its channels was answered with a level')
+        self._show_levels(new, came)
 
     # ------------------------------------------------------------ clip lights
 
-    @staticmethod
-    def _in_order(keys):
-        return sorted(keys, key=lambda key: (key != 'main', int(key[2:]) if key[2:].isdigit() else 0, key))
+    def _in_order(self, keys):
+        """Main, then the channels as the page has them."""
+        place = self._order
+        return sorted(keys, key=lambda key: (key != 'main', place.get(key, len(place)),
+                                             int(key[2:]) if key[2:].isdigit() else 0, key))
 
     def _clips_shown(self):
         """The channels whose clip light is on, as the page gets them. Call with the lock held."""
@@ -556,17 +755,16 @@ class MixerLink:
     def _take_notice(self, seq, payload):
         """A 7.1 message that no poll asked for. Call with the lock held.
 
-        One numbered P.CLIP_NOTICE lists what has clipped (see protocol.py for
-        how much of that is known). An input that it names, and did not name
-        in the half second before, gets its clip light: the mixer sees a clip
-        that falls between two looks at the levels. It is not known whether
-        the mixer keeps sending the list while its own clip light is on, so
-        a name that merely stays in the list does not switch a light back on
-        that a page has cleared.
+        One numbered P.CLIP_NOTICE lists what clips, by the numbers of the
+        mixer's settings file (see protocol.py). A channel that it names, and
+        did not name in the half second before, gets its clip light if it has
+        a meter here: the mixer sees a clip that falls between two looks at
+        the levels. The list comes for as long as the clip lasts, so a name
+        that merely stays in it does not switch a light back on that a page
+        has cleared.
 
         The log gets each list as it changes, and a line when the notices
-        stop, so that a log of a clip followed by Clear Clip on the mixer
-        shows what the mixer does."""
+        stop."""
         d = self.debug
         entries = P.parse_clip_notice(payload)
         if entries is None:
@@ -595,22 +793,24 @@ class MixerLink:
                 log.debug('the mixer names what has clipped: %s (%s)%s', self._clip_names(entries),
                           self._reply_text(payload),
                           '. No more such lines in this session' if self._notice_lines == NOTICE_LINES else '')
-        named = ['in%d' % n for n in map(P.clipped_input, entries) if n in self._inputs]
+        named = list(collections.OrderedDict.fromkeys(
+            key for key in (self._block_keys.get(P.clipped_block(entry)) for entry in entries) if key))
         fresh = [key for key in named if key not in self._named or now - self._named[key] > CLIP_QUIET]
         for key in named:
             self._named[key] = now
         self._latch(fresh, 'the mixer named it')
 
-    @staticmethod
-    def _clip_names(entries):
-        inputs = [n for n in map(P.clipped_input, entries) if n]
-        others = [bytes(entry).hex() for entry in entries if not P.clipped_input(entry)]
+    def _clip_names(self, entries):
+        """What a clip notice names, in the words of the mixer's settings
+        file: 'In 1, Aux 2, Main, Main'. Call with the lock held."""
+        blocks = self.layout.blocks if self.layout is not None else {}
         parts = []
-        if inputs:
-            parts.append('input%s %s' % ('' if len(inputs) == 1 else 's', ', '.join(str(n) for n in inputs)))
-        if others:
-            parts.append('%s (not worked out)' % ' '.join(others))
-        return ' and '.join(parts) or 'nothing: an empty list'
+        for entry in entries:
+            name = blocks.get(P.clipped_block(entry))
+            if name is None and P.clipped_input(entry):
+                name = 'In %d' % P.clipped_input(entry)
+            parts.append(name or '%s (not worked out)' % bytes(entry).hex())
+        return ', '.join(parts) or 'nothing: an empty list'
 
     def _end_notices(self, now=None):
         """The log line for a run of clip notices that is over. Call with the lock held."""
@@ -668,7 +868,8 @@ class MixerLink:
         if not peaks:
             return
         try:
-            keys = sorted(peaks, key=lambda key: (key != 'main', int(key[2:]) if key != 'main' else 0))
+            with self.lock:
+                keys = self._in_order(peaks)
             log.debug('levels on the mixer\'s meter (0 nothing lit, %.3f its 0 mark, 1 clipping), '
                       'the highest since the last such line: %s', P.METER_ZERO / P.METER_SEGMENTS, ', '.join(
                           '%s %s' % (key, '/'.join('%.3f' % v for v in peaks[key])) for key in keys))
@@ -679,6 +880,8 @@ class MixerLink:
         with self.lock:
             self._polls.clear()
             self._asked, self._answered = [0, 0], [0, 0]
+            self._turn = self._bank_turn = 0
+            self._extras = []               # until this session's settings are in
             self._odd_logged = 0
             self._peaks = {}
             self._set_levels({})
@@ -697,6 +900,14 @@ class MixerLink:
                 # The mixer never answered such a request in this session. Better without those
                 # meters than to ask a mixer again that may not like the question.
                 self._give_up('the connection ended before the mixer answered one', tell_page=False)
+            for extra in self._extras:
+                if extra.off is None and not extra.answered and extra.asked >= (3 if asked_to_close else 1):
+                    self._give_up_extra(extra, 'the connection ended before the mixer answered one', tell_page=False)
+            if self._extras:
+                log.debug('requests for levels in this session, sent and answered: inputs 1 to 8 %d and %d, '
+                          'inputs 9 to 16 %d and %d%s', self._asked[0], self._answered[0], self._asked[1],
+                          self._answered[1], ''.join('; %s %d and %d' % (extra.title, extra.asked, extra.answered)
+                                                     for extra in self._extras))
             self._polls.clear()
             self._set_levels({})
 
@@ -708,11 +919,11 @@ class MixerLink:
             try:
                 target = self._find()
                 if target and target[1]:
-                    self._last_port = target[1]
+                    self._last_host, self._last_port = target
                     self._noted.clear()
                     self._session(*target)
                 elif not target:
-                    self._set_status(state='searching', detail='')
+                    self._set_status(state='searching', detail=self._nowhere)
                 target = target if target and target[1] else None
             except (OSError, P.ProtocolError, zlib.error, model.ET.ParseError) as e:
                 if self._sock is None and isinstance(e, OSError):
@@ -734,7 +945,9 @@ class MixerLink:
 
     def _find(self):
         """Where the mixer is: (ip, port); (ip, None) when only its address is
-        known so far; None when there is nothing to go on."""
+        known so far; None when there is nothing to go on, and then
+        self._nowhere says what was tried."""
+        self._nowhere = ''
         if self.host and self.port:
             return self.host, self.port
         found = discover.browse()
@@ -748,7 +961,12 @@ class MixerLink:
                 log.info('several mixers answered, using the first: %s', found)
             return found[0]['ip'], found[0]['port']
         else:
-            host = self.fallback_host
+            # Nobody gave an address, and the question put to everyone got no answer (it never
+            # does on an iPad, where an app may not send it). Ask around, one address at a time.
+            mixer = self._ask_around()
+            if mixer or self._stop.is_set():
+                return mixer
+            host = self._fallback()
             if not host:
                 return None
 
@@ -799,6 +1017,68 @@ class MixerLink:
                 detail += '. If the mixer has joined another network, start again with --host and its address there'
         self._set_status(state='searching', detail=detail)
         return host, None
+
+    def _ask_around(self):
+        """With no address to go on: ask the address the mixer had last time,
+        then every address of the network this device is on, for the mixer
+        service. Returns (ip, port) or None.
+
+        It is the question ask() puts, one small packet to each address and
+        nothing else: no connection is tried, and no address outside this
+        device's own home or stage network is asked. A round that finds
+        nothing is repeated after a pause that grows, so that a mixer that is
+        off does not have the network asked over and over."""
+        if self._last_host:
+            for mixer in discover.ask(self._last_host):
+                self._note('the mixer is at %s as before, and says its control port is %d'
+                           % (self._last_host, mixer['port']))
+                return self._last_host, mixer['port']
+        now = time.monotonic()
+        networks = discover.own_networks()
+        if not networks:
+            self._nowhere = 'this device has no address on a home or stage network. Is Wi-Fi on?'
+            return None
+        spans = ' and '.join('%s to %s' % (others[0], others[-1]) for _, others in networks)
+        self._nowhere = ('no mixer answered on this network (%s). Is the mixer on, and on the same Wi-Fi as this '
+                         'device? If you know its address, start again with --host and that address' % spans)
+        if now < self._next_round:
+            return None
+        for own, others in networks:
+            self._set_status(state='searching', detail='asking the %d other addresses of this network (%s to %s) '
+                             'for the mixer' % (len(others), others[0], others[-1]))
+            tally = discover.ask_around(others, stop=self._stop)
+            if tally['mixers']:
+                mixer = tally['mixers'][0]
+                if len(tally['mixers']) > 1:
+                    log.info('several mixers answered, using the first: %s', tally['mixers'])
+                self._note('found the mixer at %s: it says its control port is %d' % (mixer['ip'], mixer['port']))
+                self._next_round, self._round_pause = 0.0, ROUND_PAUSE
+                return mixer['ip'], mixer['port']
+            if tally['asked'] and tally['failed'] == tally['asked']:
+                self._note('could not ask any address of this network from %s: %s' % (own, tally['error']))
+                self._nowhere = ('this device cannot send anything onto its network (%s). Is Wi-Fi on? On an iPad, '
+                                 'also check Settings, Privacy & Security, Local Network: a-Shell has to be '
+                                 'switched on there' % tally['error'])
+            else:
+                self._note('asked %d addresses (%s to %s) for the mixer service: none answered'
+                           % (tally['asked'], others[0], others[-1]))
+        if not self._stop.is_set():
+            self._next_round = time.monotonic() + self._round_pause
+            self._round_pause = min(self._round_pause * 2, ROUND_PAUSE_MAX)
+        return None
+
+    def _fallback(self):
+        """The address to try when nothing on this device's network answered:
+        the one the mixer has on its own Wi-Fi (--ipad). Only when this
+        device may be on that Wi-Fi, though. On a home network the same
+        address is likely to be the router."""
+        host = self.fallback_host
+        if not host or host.startswith('127.'):
+            return host
+        mine = discover.local_addresses()
+        if mine and not any(discover.same_network(host, addr) for addr in mine):
+            return None
+        return host
 
     def _note(self, text):
         """Log a finding of the search, but not each of the many times it is found again."""
@@ -916,7 +1196,7 @@ class MixerLink:
                         self.debug['sets_sent'] += 1
                         last_set = now
                 if now >= next_poll:
-                    self._send(sock, P.poll(seq, self._ask(seq)))
+                    self._send(sock, self._ask(seq))
                     seq += 1
                     next_poll = now + POLL_INTERVAL
         except OSError:
@@ -1011,6 +1291,12 @@ class MixerLink:
             self.layout = layout
             self._inputs = frozenset(int(ch['key'][2:]) for ch in layout.layout['channels']
                                      if re.match(r'in\d+$', ch['key']))
+            self._order = {ch['key']: place for place, ch in enumerate(layout.layout['channels'])}
+            self._block_keys = {block: key for key, block in layout.ids.items()}
+            self._extras = self._build_extras(layout)
+            if self._extras:
+                log.info('--more-meters: also asking for the levels of %s',
+                         '; '.join(extra.title for extra in self._extras if extra.off is None) or 'nothing more')
             self._pending.clear()
             self._heard.clear()
             self._heard_lines.clear()
