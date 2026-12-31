@@ -687,7 +687,7 @@
     var strips = $('strips').querySelectorAll('.strip');
     var titles = {};
     S.layout.groups.forEach(function (g) { titles[g.key] = g.title; });
-    var seen = {};
+    var seen = {}, first = {};
     for (var i = 0; i < strips.length; i++) {
       var s = strips[i], g = s.dataset.group;
       seen[g] = (seen[g] || 0) + 1;
@@ -705,10 +705,61 @@
         var b = bankButton(label, s);
         bar.appendChild(b);
         bankKeys.push({ b: b, keys: [] });
+        if (!first[g]) first[g] = b;
       }
       if (bankKeys.length) bankKeys[bankKeys.length - 1].keys.push(s.dataset.key);
     }
+
+    // The groups with no strip in this mix keep their place in the bar.
+    var away = {};
+    S.layout.channels.forEach(function (ch) {
+      if (ch.group !== 'main' && !seen[ch.group]) (away[ch.group] = away[ch.group] || []).push(ch.key);
+    });
+    var order = S.layout.groups.map(function (g) { return g.key; });
+    order.forEach(function (g, at) {
+      if (!away[g]) return;
+      var next = null;
+      for (var k = at + 1; k < order.length && !next; k++) next = first[order[k]] || null;
+      var b = awayButton(titles[g] || g);
+      bar.insertBefore(b, next);
+      bankKeys.push({ b: b, keys: away[g] });
+    });
+    hideNote();
     showBankClips();
+  }
+
+  /* An aux mix is made of sends, and the aux masters and the DCAs have none
+   * to it; an FX mix has no FX returns in it either. The mixer greys such a
+   * bank out. Here its button stays in the bar, dimmed, and a tap on it says
+   * where those strips are: with no button at all they look lost. It still
+   * turns red when one of them clips. */
+  function awayButton(title) {
+    var b = el('button', 'away', title);
+    b.type = 'button';
+    b.setAttribute('aria-disabled', 'true');
+    b.addEventListener('click', function () {
+      var main = 'Main';
+      S.layout.mixes.forEach(function (mix) { if (mix.kind === 'main') main = mix.label; });
+      showNote('The ' + title + ' strips are not part of ' + currentMix().label + '. Tap ' + main +
+               ' at the top for them.');
+    });
+    return b;
+  }
+
+  /* A line above the bottom bar that goes away by itself, or at a tap. */
+  var noteTimer = null;
+
+  function showNote(text) {
+    var note = $('note');
+    note.textContent = text;
+    note.hidden = false;
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(hideNote, 6000);
+  }
+
+  function hideNote() {
+    clearTimeout(noteTimer);
+    $('note').hidden = true;
   }
 
   function bankButton(label, strip) {
@@ -1114,6 +1165,7 @@
 
   // ------------------------------------------------------------ wiring
 
+  $('note').addEventListener('click', hideNote);
   $('detailClose').addEventListener('click', closeDetail);
   $('bannerBtn').addEventListener('click', reloadFromMixer);
   $('status').addEventListener('click', function () { fillInfo(); loadDetails(); $('info').hidden = false; });

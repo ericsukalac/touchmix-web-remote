@@ -476,7 +476,30 @@ body.locked #side .arrow, body.locked #side .fine, body.locked #side .fx, body.l
 }
 #banks::-webkit-scrollbar { display: none; }
 #banks button { flex: 1 0 auto; min-width: 74px; padding: 0 12px; color: var(--dim); font-weight: 600; }
+/* Strips that are not part of the mix on the screen: their button stays, dimmed, and says where they are. */
+#banks button.away { background: transparent; border-style: dashed; opacity: .5; }
 #banks button.clip { color: #fff; background: var(--mute); border-color: var(--mute); }     /* a clip light is on there */
+#banks button.away.clip { opacity: 1; color: var(--mute); background: transparent; }    /* one of them clips */
+
+/* A line above the bottom bar that goes away by itself. */
+#note {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--banks-h) + env(safe-area-inset-bottom) + 10px);
+  transform: translateX(-50%);
+  z-index: 5;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 10px 16px;
+  font-size: 14px;
+  text-align: center;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(0,0,0,.55);
+}
+#note[hidden] { display: none; }
 
 /* ---------------------------------------------------------------- detail */
 

@@ -458,6 +458,26 @@ class ModelTest(unittest.TestCase):
         for value in self.built.values.values():
             self.assertTrue(0.0 <= value <= 1.0)
 
+    def test_an_aux_or_fx_mix_leaves_whole_groups_of_strips_out(self):
+        # The page shows a mix other than Main as the sends to it, so a channel with no send to that mix has
+        # no strip there. For whole groups of them the bottom bar keeps a dimmed button that says where they
+        # are, and it goes by this: which groups have a send to which kind of mix.
+        def groups_in(mix):
+            return {ch['group'] for ch in self.channels.values() if mix in ch.get('sends', {})}
+        every = [g['key'] for g in self.built.layout['groups']]
+        self.assertEqual(every, ['in', 'st', 'fx', 'aux', 'dca'])
+        # the bar has a place for every group that has strips at all
+        self.assertEqual({ch['group'] for ch in self.channels.values()} - {'main'}, set(every))
+        mixes = {mix['key']: mix['kind'] for mix in self.built.layout['mixes']}
+        self.assertEqual(sorted(set(mixes.values())), ['aux', 'fx', 'main'])
+        for key, kind in mixes.items():
+            if kind == 'aux':                 # the FX returns go to the auxes; aux masters and DCAs do not
+                self.assertEqual(groups_in(key), {'in', 'st', 'fx'}, key)
+            elif kind == 'fx':                # and nothing but inputs feeds an effect
+                self.assertEqual(groups_in(key), {'in', 'st'}, key)
+        # 2-Trk Rec is in no mix but Main, yet its group has other strips there
+        self.assertEqual(self.channels['rec']['sends'], {})
+
     def test_send_mute_is_the_parameter_after_the_send(self):
         # the config labels the stereo aux mutes "AuxMute6" and "AuxMute7"
         sends = self.channels['in1']['sends']
@@ -1761,6 +1781,16 @@ class ServerTest(unittest.TestCase):
             self.assertIn(marker, body, path)
         self.assertEqual(self.request('GET', '/../link.py')[0], 404)
         self.assertEqual(self.request('GET', '/nope')[0], 404)
+
+    def test_the_page_has_every_element_its_script_looks_up(self):
+        # $('x') on an element that is not there stops the script where it stands: half a page.
+        page = self.request('GET', '/')[1].decode('utf-8')
+        script = self.request('GET', '/app.js')[1].decode('utf-8')
+        there = set(re.findall(r'id="([A-Za-z0-9_-]+)"', page)) | set(re.findall(r"\.id = '([A-Za-z0-9_-]+)'", script))
+        wanted = set(re.findall(r"\$\('([A-Za-z0-9_-]+)'\)", script))
+        self.assertIn('note', wanted)
+        self.assertIn('banks', wanted)
+        self.assertEqual(sorted(wanted - there), [])
 
     def test_set_and_stream(self):
         _, next_event = self.events()

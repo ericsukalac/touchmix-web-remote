@@ -16,12 +16,13 @@ in a web browser, for when the official iPad app no longer runs on your iPad.
 > limiter, anti-feedback and playback, and the level meters of inputs 1–16
 > and Main, whose bars closely track the ones in QSC's app, the clip
 > lights of the inputs and Main, and the panel beside the Main fader with
-> its arrows, FX Mute, Clear Cue and Clear Clip. That is one
+> its arrows (on faders and on pan), FX Mute, Clear Cue and Clear Clip.
+> The bridge also finds that mixer without being given its address, in a
+> second or two, and the iPad's own name is accepted by it. That is one
 > mixer: mutes, sends, EQ, dynamics and the rest are still to be compared
-> with the mixer's own screen. New in 0.1.11 and not yet tried on a real
-> mixer: finding the mixer without being given its address, a name of its
-> own for each iPad, the arrows on a pan slider, and (only when asked for,
-> with `--more-meters`) meters for the other channels.
+> with the mixer's own screen. The meters for the other channels (only
+> when asked for, with `--more-meters`) looked right in a first trial
+> there, which is not finished.
 > Until all of that has been, treat a first run as a test, with the
 > amplifiers off. Reports of what happens are very welcome.
 > Details: [What is not known yet](#what-is-not-known-yet).
@@ -110,7 +111,12 @@ It also fits a phone held sideways:
   and anti-feedback are shown only: the page cannot switch them.
 * **Aux and FX mixes (sends on faders):** pick Aux 1–6, 7/8, 9/10 or FX 1–4 at
   the top and the faders become the sends to that mix, in blue, with the send
-  mutes. The master on the right is that aux.
+  mutes. The master on the right is that aux. Only what is sent to that mix
+  has a strip there: an aux mix has no aux masters, DCAs or mute groups in
+  it, and an FX mix no FX returns either. The mixer greys those fader banks
+  out; here their buttons in the bottom bar stay, dimmed, and a tap on one
+  says that those strips are on **Main** (since 0.1.12; before, the buttons
+  went away, which looked as if the strips were lost).
 * **Channel settings:** tap a channel name for digital trim, polarity, delay,
   low/high cut, the EQ, gate, compressor, de-esser, every send, and DCA and
   mute-group assignment. Outputs have output gain, delay, low/high cut, EQ,
@@ -136,11 +142,13 @@ It also fits a phone held sideways:
   `--more-meters`, the bridge also asks the mixer for the levels of the
   stereo inputs, 2-track playback and record, the FX returns and the aux
   outputs, and their strips get a meter and a clip light, two bars where
-  the channel is stereo. New in 0.1.11 and off unless asked for, because no
-  real mixer has answered these requests yet: they follow from how the
-  mixer numbers its channels, and only the one for playback is a request
-  QSC's app is known to send. A request the mixer does not answer is
-  dropped for the rest of the run, and the log says what came back. Use it
+  the channel is stereo. New in 0.1.11 and off unless asked for: the
+  requests follow from how the mixer numbers its channels, and only the one
+  for playback is a request QSC's app is known to send. In a first trial on
+  a real mixer the bars looked right on everything that was tried; that
+  trial is not finished and its log has not been read yet, so it stays a
+  trial. A request the mixer does not answer is dropped for the rest of the
+  run, and the log says what came back. Use it
   the first time [with the amplifiers off](#first-run-with-the-real-mixer).
 * **Clip lights:** above each meter, a light that goes red when the channel
   clips and stays red until it is cleared: tap the light for one channel,
@@ -161,8 +169,8 @@ It also fits a phone held sideways:
   arrows turn to **▶** and **◀** and move it by 5 a tap, or by 1 with
   **Fine**. **FX Mute** is the mixer's FX mute group. **Clear cue** switches
   off every cue that is on. **Clear clip** puts out the clip lights. On a
-  real mixer the fader arrows, FX Mute and Clear cue do what they say; the
-  arrows on pan are new in 0.1.11.
+  real mixer the arrows, on faders and on pan, FX Mute and Clear cue do
+  what they say.
 * **Stays in step with the mixer:** changes made on the mixer's own screen or
   by another device show up within a moment. Several browsers can be open at
   once.
@@ -242,8 +250,9 @@ What to expect:
   mixer by itself (seen on the iPad: within three seconds, after two minutes
   away). Set Auto-Lock to Never while mixing (Settings → Display &
   Brightness).
-* **It looks for the mixer itself** (new in 0.1.11, not yet tried on a real
-  iPad). An iPad app is not allowed to ask the whole network at once where
+* **It looks for the mixer itself** (new in 0.1.11; on a real iPad, on a
+  home network, it found the mixer in a second or two). An iPad app is not
+  allowed to ask the whole network at once where
   the mixer is, so the bridge asks each address of the iPad's own network
   in turn: one small question each, the one a mixer answers with its
   control port. That takes a few seconds, and is repeated at growing
@@ -253,8 +262,8 @@ What to expect:
   the mixer alone, which a real TouchMix-16 answers at once, and if that
   gets no answer it tries the mixer's ports one by one, which can take a
   few minutes; the page shows how far it is.
-* **Each iPad has its own name on the mixer** (new in 0.1.11). See
-  [The name on the mixer](#the-name-on-the-mixer).
+* **Each iPad has its own name on the mixer** (new in 0.1.11, and a real
+  mixer accepts it). See [The name on the mixer](#the-name-on-the-mixer).
 * **The page covers a-Shell's command line, and the keyboard there still
   works** (new in 0.1.4, untried on the iPad). Back at the command line with
   the bridge still running, press Return and the mixer page comes back. To
@@ -313,7 +322,10 @@ rights, and a device whose name changes starts again with none. The bridge
 prints its name when it starts, and the Connection panel shows it.
 
 * **On a computer** the name is `WebRemote` plus the computer's own name,
-  as it always was.
+  as it always was: a Raspberry Pi called `stagepi` is `WebRemoteStagepi`.
+  That is the bridge's name, whoever opens its page: every browser that
+  uses that computer's page acts under it and has its rights. For people
+  with different rights see [Things to know](#things-to-know).
 * **On an iPad** a program cannot see the iPad's name: inside a-Shell every
   iPad is called "localhost", so up to 0.1.10 every iPad was
   `WebRemoteLocalhost` and they all shared one entry on the mixer. Since
@@ -542,7 +554,26 @@ Known so far:
   aux outputs, Type 2. And the one request of QSC's app that nobody had
   decoded carries Type 15, Instance 0: 2-track playback. From that follows
   how the levels of every other channel would be asked for, which is what
-  `--more-meters` tries (0.1.11, not yet run against a real mixer).
+  `--more-meters` tries (0.1.11).
+* **What 0.1.11 brought works on the real mixer, as far as it has been
+  tried** (0.1.11 on the iPad, as reported; no log of it has been read).
+  Started without an address, the bridge found the mixer on a home network
+  in one to two seconds. The mixer took the iPad's new name. The arrows
+  move a selected pan slider, and the white marking of the selected control
+  is easy to see. With `--more-meters` the bars of the other channels
+  looked right on everything tried so far; that trial goes on. One thing
+  noted there, on the mixer and on the page alike: a meter is in its top
+  range for a while before the clip light comes on, which takes a little
+  more level. How much more has not been measured.
+* **The FX, Aux and DCA buttons of the bottom bar were reported missing**
+  (0.1.11). They are not there in an aux or FX mix, in any version: the
+  page shows such a mix as the sends to it, and the FX returns (in an FX
+  mix), the aux masters and the DCAs have none. Held against the settings
+  file of that mixer, 0.1.10 and 0.1.11 give the same six buttons on Main,
+  four in an aux mix and three in an FX mix, so nothing had changed, but a
+  button that goes away looks like a fault. Since 0.1.12 those buttons
+  stay, dimmed, and say where their strips are. Whether that was what was
+  seen is not confirmed.
 * **`--dump-config` left one device name in the file:** the name of the
   device that last used the mixer's analyser, which sits outside the blocks
   that were blanked. The passwords, network names and serial number were all
@@ -577,10 +608,12 @@ Open points, roughly in order of how much they matter:
 | "Filter on" was checked on the real mixer without a note of which channels. It is the same parameter by name on inputs, outputs, FX returns and 2-track playback, so one of each kind would settle it | On an aux output, an FX return and 2-Trk PB: tap a channel's name, then **EQ**, switch "Filter on" in the "Low cut" card and watch the Low Cut button on the mixer's EQ screen, and the other way round |
 | FX returns: the settings file stores Width 0 for all four, where the stereo inputs store 100 | See what the mixer shows for an FX return, and what the page's Width slider does there |
 | Does the mixer echo a change back to the device that sent it, and pass it on to other devices unchanged? | Watch the Connection panel while moving things |
-| `--more-meters` (0.1.11): does a real mixer answer for the levels of the stereo inputs, 2-track playback and record, the FX returns and the aux outputs? Do those bars follow the ones in QSC's app, and are left and right the right way round? | With the amplifiers off: start with `--more-meters`, put a signal through a stereo input, an FX return and an aux, panned to one side where that can be done, compare with QSC's app, then stop the remote and send `tmremote.log`. The log says which requests were answered and has the first raw answer to each |
-| Finding the mixer with no address given (0.1.11), on an iPad: does it, and how long does it take? Does iOS ask for access to the local network? | Start without `--host` and watch the page; `tmremote.log` has what was asked and what answered |
-| The name an iPad gets (0.1.11): is it the same after a-Shell is closed and opened again, and does the mixer keep the rights given to it? | Note the name the bridge prints on two days |
-| The arrows on a pan slider (0.1.11): do ▶ and ◀ move the mixer's pan by 5, and by 1 with Fine? | Against the mixer's own screen |
+| `--more-meters` (0.1.11): a first trial on a real mixer went well, without a log. Which of the stereo inputs, 2-track playback and record, the FX returns and the aux outputs does the mixer answer for? Do those bars follow the ones in QSC's app, and are left and right the right way round? | With the amplifiers off: start with `--more-meters`, put a signal through a stereo input, an FX return and an aux, panned to one side where that can be done, compare with QSC's app, then stop the remote and send `tmremote.log`. The log says which requests were answered and has the first raw answer to each |
+| Finding the mixer with no address given (0.1.11) works on an iPad on a home network, in a second or two. Does it on the mixer's own Wi-Fi? Does iOS ask for access to the local network? | Start without `--host` and watch the page; `tmremote.log` has what was asked and what answered |
+| The name an iPad gets (0.1.11) is accepted by the mixer. Is it the same after a-Shell is closed and opened again, and does the mixer keep the rights given to it? | Note the name the bridge prints on two days |
+| The arrows on a pan slider (0.1.11) work. Do ▶ and ◀ move the mixer's pan by exactly 5, and by 1 with Fine? | Against the mixer's own screen |
+| How far above the start of a meter's top range does the clip light come on, on the mixer and on the page? On the page the bar turns red and the light comes on at the same reading, the meter's last segment | Raise a steady tone slowly on one input and note the level where each changes; `tmremote.log` has the readings |
+| The bottom bar in an aux or FX mix (0.1.12): are the dimmed FX, Aux and DCA buttons and their note clear enough? Was an aux or FX mix on the screen when those buttons were missed in 0.1.11? | Pick an FX mix at the top and tap the dimmed buttons |
 | Meters: the reply with nothing in it, seen with input 5 at full level under 0.1.7 and not under 0.1.8 | If a meter ever stops or looks wrong: the `meters` part of the Connection panel, or `tmremote.log` |
 | Things the page only shows or leaves out (the playback source, compressor mode, EQ band type, record arm) | Since 0.1.5 the log records what the mixer reports for every parameter, used by the page or not, as it came. So: do the thing on the mixer's own screen or in QSC's app with the remote running, and send `tmremote.log`. Phantom power went this way: first the light was seen to follow, then the switch was added, and the switch works |
 | Scene recall, FX settings, transport | The same way for a start: do each on the mixer and see what the log heard. Otherwise a capture of the official app doing each |
