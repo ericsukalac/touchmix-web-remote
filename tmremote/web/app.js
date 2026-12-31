@@ -729,10 +729,11 @@
   }
 
   /* An aux mix is made of sends, and the aux masters and the DCAs have none
-   * to it; an FX mix has no FX returns in it either. The mixer greys such a
-   * bank out. Here its button stays in the bar, dimmed, and a tap on it says
-   * where those strips are: with no button at all they look lost. It still
-   * turns red when one of them clips. */
+   * to it; an FX mix has no FX returns in it either. On the mixer such a
+   * bank keeps its place in the navigation strip, without its small faders
+   * or greyed out. Here its button stays in the bar, dimmed, and a tap on it
+   * says where those strips are: with no button at all they look lost. It
+   * still turns red when one of them clips. */
   function awayButton(title) {
     var b = el('button', 'away', title);
     b.type = 'button';

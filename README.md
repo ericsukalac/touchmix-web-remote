@@ -113,10 +113,14 @@ It also fits a phone held sideways:
   the top and the faders become the sends to that mix, in blue, with the send
   mutes. The master on the right is that aux. Only what is sent to that mix
   has a strip there: an aux mix has no aux masters, DCAs or mute groups in
-  it, and an FX mix no FX returns either. The mixer greys those fader banks
-  out; here their buttons in the bottom bar stay, dimmed, and a tap on one
-  says that those strips are on **Main** (since 0.1.12; before, the buttons
-  went away, which looked as if the strips were lost).
+  it, and an FX mix no FX returns either. On the mixer such a fader bank
+  keeps its place in the strip at the top: QSC's manual has the small
+  faders of the aux channels missing from it while an aux mix is selected,
+  as "not available to the selected Aux Mix", and the TouchMix-30 Pro
+  greying out its Aux Out and DCA banks in the aux overview. Here their
+  buttons in the bottom bar stay, dimmed, and a tap on one says that those
+  strips are on **Main** (since 0.1.12; before, the buttons went away,
+  which looked as if the strips were lost).
 * **Channel settings:** tap a channel name for digital trim, polarity, delay,
   low/high cut, the EQ, gate, compressor, de-esser, every send, and DCA and
   mute-group assignment. Outputs have output gain, delay, low/high cut, EQ,
@@ -614,6 +618,7 @@ Open points, roughly in order of how much they matter:
 | The arrows on a pan slider (0.1.11) work. Do ▶ and ◀ move the mixer's pan by exactly 5, and by 1 with Fine? | Against the mixer's own screen |
 | How far above the start of a meter's top range does the clip light come on, on the mixer and on the page? On the page the bar turns red and the light comes on at the same reading, the meter's last segment | Raise a steady tone slowly on one input and note the level where each changes; `tmremote.log` has the readings |
 | The bottom bar in an aux or FX mix (0.1.12): are the dimmed FX, Aux and DCA buttons and their note clear enough? Was an aux or FX mix on the screen when those buttons were missed in 0.1.11? | Pick an FX mix at the top and tap the dimmed buttons |
+| What does a TouchMix-16 itself show in its Aux and DCA fader banks while an aux mix is selected? The manual says the aux channels are not available there and is silent on the DCAs of this model | On the mixer: select Aux 1 at the left, then the Aux Masters and DCA Groups banks |
 | Meters: the reply with nothing in it, seen with input 5 at full level under 0.1.7 and not under 0.1.8 | If a meter ever stops or looks wrong: the `meters` part of the Connection panel, or `tmremote.log` |
 | Things the page only shows or leaves out (the playback source, compressor mode, EQ band type, record arm) | Since 0.1.5 the log records what the mixer reports for every parameter, used by the page or not, as it came. So: do the thing on the mixer's own screen or in QSC's app with the remote running, and send `tmremote.log`. Phantom power went this way: first the light was seen to follow, then the switch was added, and the switch works |
 | Scene recall, FX settings, transport | The same way for a start: do each on the mixer and see what the log heard. Otherwise a capture of the official app doing each |
